@@ -10,7 +10,7 @@ import { GuideHelpButton } from "@/components/onboarding/guide-widget";
 
 // `section` empata con los bloques [data-section] de globals.css. El numero se
 // muestra junto a la etiqueta: la nav es el indice del documento.
-const SECTIONS = [
+const ADMIN_ORG_SECTIONS = [
   { href: "/", label: "Catálogo", index: "01", section: "likes" },
   { href: "/enrich", label: "Análisis", index: "02", section: "enrich" },
   // El grafo entra como 03 y recorre lo que sigue (decision de Frida, 2026-08-19).
@@ -20,6 +20,16 @@ const SECTIONS = [
   { href: "/conexion", label: "Sistema", index: "06", section: "conexion" },
 ];
 
+// `member` es lector: solo las vistas de lectura del banco publicado. Nada de
+// análisis (/enrich) ni Sistema (/conexion).
+const MEMBER_SECTIONS = [
+  { href: "/", label: "Inicio", index: "01", section: "likes" },
+  { href: "/grafo", label: "Grafo", index: "02", section: "grafo" },
+  { href: "/horizontes", label: "Horizontes", index: "03", section: "horizontes" },
+  { href: "/categorias", label: "Categorías", index: "04", section: "categorias" },
+  { href: "/metodologia", label: "Metodología", index: "05", section: "metodologia" },
+];
+
 // Solo platform_admin (Frida): panel de operación de la plataforma (PLAN Fase 5).
 // No es una seccion de tenant, asi que va aparte de SECTIONS y se agrega al final
 // solo para ese rol.
@@ -27,16 +37,24 @@ const ADMIN_SECTION = { href: "/admin", label: "Admin", index: "07", section: "a
 
 export function TopNav({
   role,
+  orgRole,
+  orgName,
   user,
 }: {
   role: "user" | "platform_admin" | null;
+  /** Rol dentro de la organización; null si hay sesión pero no (una) organización. */
+  orgRole: "org_admin" | "member" | null;
+  orgName: string | null;
   /** Usuario de la sesión de better-auth. */
   user: { name: string; email: string } | null;
 }) {
   const pathname = usePathname();
   // Sin sesion (p.ej. en /login) no hay nada que navegar todavia: solo el logo.
-  // Con sesion, todos ven las mismas secciones: cada quien sobre su propio banco.
-  const sections = role === "platform_admin" ? [...SECTIONS, ADMIN_SECTION] : role !== null ? SECTIONS : [];
+  // Las secciones dependen del rol en la organización. Sin organización no hay
+  // banco que navegar. La platform_admin suma el panel /admin.
+  const base =
+    orgRole === "org_admin" ? ADMIN_ORG_SECTIONS : orgRole === "member" ? MEMBER_SECTIONS : [];
+  const sections = role === "platform_admin" ? [...base, ADMIN_SECTION] : base;
 
   return (
     <header
@@ -88,11 +106,11 @@ export function TopNav({
 
         {role !== null ? (
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-4">
-            <SyncButton />
+            {orgRole === "org_admin" && <SyncButton />}
             {/* Reabre la guía de configuración. Se pinta solo si el onboarding
                 está montado (o sea, con sesión): ver src/components/onboarding. */}
             <GuideHelpButton />
-            {user ? <UserMenu user={user} /> : <LogoutButton />}
+            {user ? <UserMenu user={user} orgRole={orgRole} orgName={orgName} /> : <LogoutButton />}
           </div>
         ) : pathname === "/login" ? null : (
           // Puerta de entrada para miembros desde la landing: sin esto el unico

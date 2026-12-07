@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireUserApi } from "@/lib/require-user";
+import { requireOrgAdminApi } from "@/lib/require-user";
 import { claimCooldown, runJob } from "@/lib/jobs/runner";
 import { withOwner } from "@/lib/tenant-db";
 import type { JobName } from "@/lib/jobs/types";
@@ -43,10 +43,10 @@ const STAGE_BUDGET_MS: Record<"ingest" | "fetch" | "categorize", number> = {
  * etapa reporta lo suyo y el resumen lo dice.
  */
 export async function POST() {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
-  const cooldown = await claimCooldown(user.userId, "lastManualSyncAt", COOLDOWN_MS);
+  const cooldown = await claimCooldown(user.orgId, "lastManualSyncAt", COOLDOWN_MS);
   if (!cooldown.ok) {
     return NextResponse.json(
       {
@@ -66,7 +66,7 @@ export async function POST() {
 
   const runStage = async (name: JobName, budgetMs: number) => {
     if (budgetMs <= 0) return;
-    stages[name] = await runJob(name, user.userId, { trigger: "chain", budgetMs });
+    stages[name] = await runJob(name, user.orgId, { trigger: "chain", budgetMs });
   };
 
   // Una etapa nunca puede pedir más de lo que queda del total: si la ingesta se
@@ -82,9 +82,9 @@ export async function POST() {
   // recalcula aquí (son otros 2 minutos y el usuario está esperando): se marca
   // y lo levanta el cron de grafo, o el botón de "recalcular ahora".
   if (processed > 0) {
-    await withOwner(user.userId, (tx) =>
+    await withOwner(user.orgId, (tx) =>
       tx.userQuota.updateMany({
-        where: { userId: user.userId },
+        where: { ownerId: user.orgId },
         data: { graphDirtyAt: new Date() },
       }),
     );

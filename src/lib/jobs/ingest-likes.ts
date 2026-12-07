@@ -48,7 +48,7 @@ type RunOutcome =
     };
 
 async function runIngestion(ownerId: string, tx: TenantTx): Promise<RunOutcome> {
-  const quota = await tx.userQuota.findUnique({ where: { userId: ownerId } });
+  const quota = await tx.userQuota.findUnique({ where: { ownerId } });
   if (!quota || !quota.pipelineEnabled) {
     return { status: "disabled" };
   }

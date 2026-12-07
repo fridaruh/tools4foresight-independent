@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { processSingleItem } from "@/lib/jobs/process-item";
-import { requireUserApi } from "@/lib/require-user";
+import { requireOrgAdminApi } from "@/lib/require-user";
 
 // Varias llamadas al modelo en cadena (categoria, PESTEL, TL;DR, impacto, por
 // que importa) con 90 s de timeout cada una. El default de 10 s no alcanza ni
@@ -16,11 +16,11 @@ export const maxDuration = 300;
  * `(id, ownerId)` y devuelve "No encontrado" si el item es de otro tenant.
  */
 export async function POST(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
   const { id } = await params;
-  const result = await processSingleItem(user.userId, id);
+  const result = await processSingleItem(user.orgId, id);
 
   if (!result.ok) return NextResponse.json(result, { status: 404 });
   return NextResponse.json(result);

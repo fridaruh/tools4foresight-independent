@@ -72,9 +72,9 @@ export type JobRequest =
  * De qué tenant es esta corrida.
  *
  * Dos caminos, y ninguno acepta un owner sin credencial:
- *   - con `Authorization: Bearer <CRON_SECRET>`: el tenant viene en `?owner=<userId>`.
+ *   - con `Authorization: Bearer <CRON_SECRET>`: el tenant viene en `?owner=<orgId>`.
  *     Solo quien tiene el secreto del cron puede correr un job de otra persona.
- *   - con sesión de usuario (el botón de /conexion): el tenant ES el de la sesión;
+ *   - con sesión de usuario (el botón de /conexion): el tenant ES la organización de la sesión (solo org_admin);
  *     un `?owner=` de otro usuario se rechaza con 403.
  *
  * Quien llena el `?owner=` es el dispatcher (`/api/jobs/<job>`, PLAN 3.11): el
@@ -92,7 +92,7 @@ export async function resolveJobRequest(request: Request): Promise<JobRequest> {
           {
             ok: false,
             error:
-              "Falta ?owner=<userId>: los jobs son por tenant. El dispatcher que lo llena llega en la Fase 3.",
+              "Falta ?owner=<orgId>: los jobs son por tenant. El dispatcher que lo llena llega en la Fase 3.",
           },
           { status: 400 },
         ),
@@ -104,12 +104,23 @@ export async function resolveJobRequest(request: Request): Promise<JobRequest> {
   const user = await getSessionUser();
   if (!user) return { ok: false, response: await unauthorizedJobResponse(request) };
 
-  if (requestedOwner && requestedOwner !== user.userId) {
+  // Una corrida manual dispara el pipeline de TODA la organización: solo org_admin.
+  if (user.orgRole !== "org_admin") {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { ok: false, error: "Solo la administración de la organización puede correr jobs.", code: "not_org_admin" },
+        { status: 403 },
+      ),
+    };
+  }
+
+  if (requestedOwner && requestedOwner !== user.orgId) {
     return {
       ok: false,
       response: NextResponse.json({ ok: false, error: "No autorizado" }, { status: 403 }),
     };
   }
 
-  return { ok: true, ownerId: user.userId, isCron: false };
+  return { ok: true, ownerId: user.orgId, isCron: false };
 }

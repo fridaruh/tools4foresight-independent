@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { withOwner } from "@/lib/tenant-db";
 import { manualItemInput } from "@/lib/manual-link";
 import { CsvTooLargeError, parseCsvLinks } from "@/lib/csv-links";
-import { requireUserApi } from "@/lib/require-user";
+import { requireOrgAdminApi } from "@/lib/require-user";
 
 const MAX_FILE_BYTES = 1_000_000;
 
@@ -17,7 +17,7 @@ export const maxDuration = 60;
  * recogen los jobs por cron, igual que cualquier `fetchStatus: "pending"`.
  */
 export async function POST(request: NextRequest) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
   const form = await request.formData();
@@ -44,14 +44,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ created: 0, duplicates: 0, invalid: parsed.invalid });
   }
 
-  const newUrls = await withOwner(user.userId, async (tx) => {
+  const newUrls = await withOwner(user.orgId, async (tx) => {
     // Un enlace que ya llego por un like de X vive en `contentUrl`; uno agregado a
     // mano (o por un CSV anterior) vive en las dos columnas. El unique de la tabla
     // es sobre `tweetId`, no sobre la URL, así que sin este chequeo se duplicaría
     // la fila.
     const existing = await tx.likedItem.findMany({
       where: {
-        ownerId: user.userId,
+        ownerId: user.orgId,
         OR: [{ contentUrl: { in: parsed.urls } }, { tweetUrl: { in: parsed.urls } }],
       },
       select: { contentUrl: true, tweetUrl: true },
@@ -63,7 +63,7 @@ export async function POST(request: NextRequest) {
 
     if (fresh.length > 0) {
       await tx.likedItem.createMany({
-        data: fresh.map((url) => manualItemInput(url, user.userId)),
+        data: fresh.map((url) => manualItemInput(url, user.orgId)),
       });
     }
     return fresh;

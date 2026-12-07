@@ -26,16 +26,16 @@ import { withOwner } from "@/lib/tenant-db";
  * layout de todas las páginas si la base está caída. En ese caso devuelve las
  * facts vacías y la guía simplemente muestra todo pendiente.
  */
-export async function getOnboardingFacts(userId: string): Promise<OnboardingFacts> {
+export async function getOnboardingFacts(ownerId: string): Promise<OnboardingFacts> {
   try {
-    return await withOwner(userId, async (tx) => {
+    return await withOwner(ownerId, async (tx) => {
       const [xToken, itemCount, publishedCount, clusters, snapshots] =
         await Promise.all([
-          tx.xAuthToken.findFirst({ where: { userId }, select: { id: true } }),
-          tx.likedItem.count({ where: { ownerId: userId } }),
-          tx.likedItem.count({ where: { ownerId: userId, publishStatus: "published" } }),
-          tx.semanticCluster.count({ where: { ownerId: userId } }),
-          tx.graphSnapshot.count({ where: { ownerId: userId } }),
+          tx.xAuthToken.findFirst({ where: { userId: ownerId }, select: { id: true } }),
+          tx.likedItem.count({ where: { ownerId } }),
+          tx.likedItem.count({ where: { ownerId, publishStatus: "published" } }),
+          tx.semanticCluster.count({ where: { ownerId } }),
+          tx.graphSnapshot.count({ where: { ownerId } }),
         ]);
 
       return {

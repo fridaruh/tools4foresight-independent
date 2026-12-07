@@ -1,28 +1,75 @@
 /**
- * QA de aislamiento por tenant (criterio de aceptación de la Fase 1).
+ * QA de aislamiento por tenant (criterio de aceptación de la Fase 1 y de la
+ * Fase 1 "Organizaciones").
  *
  *   npx tsx scripts/qa-tenant-isolation.ts
  *
- * Crea dos usuarios de prueba, les mete una señal a cada uno y comprueba que
- * ninguno puede ver ni tocar la del otro — incluyendo por SQL crudo, que es el
- * camino que la extensión de Prisma NO puede proteger. Al final los borra.
+ * EL TENANT ES LA ORGANIZACIÓN: `owner_id` es un `organizations.id`, y una
+ * persona llega a su banco por su `Membership` (src/lib/organizations.ts). Este
+ * script monta, con fixtures de prefijo `qa-tenant-…`:
  *
- * El check más importante es el último: sin `app.owner_id` (o sea, un query fuera
- * de `withOwner`) la base devuelve CERO filas. Si ese falla, es que DATABASE_URL
- * está apuntando a un rol con BYPASSRLS (en Neon, `neondb_owner`) y la barrera de
- * Postgres no existe. Ver scripts/setup-app-role.ts.
+ *   - org A: su admin + una segunda persona `member`, y una fila en CADA tabla de
+ *     tenant (las 16 de TENANT_MODEL_FIELD).
+ *   - org B: su admin, y lo mismo.
+ *   - org X: un banco completo que se borra a media corrida (cascade).
+ *   - personas sueltas: una sin organización y una con dos membresías.
+ *
+ * Y comprueba, contra la base:
+ *   1. RLS por tabla: con `withOwner(A)` no se ve ni se borra NADA de B en
+ *      ninguna tabla de tenant (raw SQL y ORM), A sí ve lo suyo, y sin contexto
+ *      todas devuelven cero filas.
+ *   2. Las pruebas clásicas sobre `liked_items`: lectura/escritura cruzada,
+ *      WITH CHECK, bypass de plataforma.
+ *   3. Membresía: dos personas de la misma org resuelven el mismo orgId y ven el
+ *      mismo banco; persona sin org -> `none`; persona con dos -> `many` (sin
+ *      elegir ninguna); `createOrganization` rechaza una segunda membresía y a
+ *      una persona inexistente; `seedTenant` exige que la org exista.
+ *   4. Cobertura de RLS: las tablas sin política son EXACTAMENTE las declaradas,
+ *      las que tienen política son EXACTAMENTE las de TENANT_MODEL_FIELD, cada
+ *      política compara su columna de dueño contra `app.owner_id`, y cada columna
+ *      de dueño tiene FK a `organizations(id)` ON DELETE CASCADE (y ninguna sigue
+ *      apuntando a `users`).
+ *   5. Integridad de la migración `20261207120000_organizations`: cero huérfanos
+ *      (todo owner_id existe en `organizations`) y toda persona preexistente con
+ *      datos tiene su org unipersonal (id = su id) con membresía `org_admin`.
+ *   6. Cascade: borrar una org se lleva su banco entero y no toca otra; borrar una
+ *      persona no borra ningún banco.
+ *
+ * El check de "sin contexto" es la prueba de fuego: si devuelve filas, es que
+ * DATABASE_URL apunta a un rol con BYPASSRLS (en Neon, `neondb_owner`) y la
+ * barrera de Postgres no existe. Ver scripts/setup-app-role.ts.
+ *
+ * Al final borra las organizaciones de prueba (cascade: su banco y membresías) y
+ * después las personas.
  */
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import { prisma } from "../src/lib/prisma";
-import { withOwner, withPlatformBypass, TENANT_MODEL_FIELD } from "../src/lib/tenant-db";
+import {
+  withOwner,
+  withPlatformBypass,
+  tenantClient,
+  TENANT_MODEL_FIELD,
+  type TenantModel,
+  type TenantTx,
+} from "../src/lib/tenant-db";
 import { seedTenant } from "../src/lib/seed-tenant";
+import {
+  AlreadyInOrganizationError,
+  UnknownUserError,
+  createOrganization,
+  resolveMembership,
+} from "../src/lib/organizations";
+import { encryptToken } from "../src/lib/token-crypto";
+import { CATEGORIES } from "../src/config/categories";
+import { QaFixtures } from "./qa-helpers/orgs";
 
 /**
  * Las tablas que NO llevan política de RLS, y que por lo tanto tienen que estar
  * declaradas aquí a mano. Es la misma lista del comentario de cabecera de
- * src/lib/tenant-db.ts, y el check 9 la compara contra la base: una tabla nueva
- * sin política que nadie declaró hace fallar el QA en vez de pasar desapercibida.
+ * src/lib/tenant-db.ts, y `checkRlsCoverage` la compara contra la base: una tabla
+ * nueva sin política que nadie declaró hace fallar el QA en vez de pasar
+ * desapercibida.
  *
  *   - users/sessions/accounts/verifications: better-auth. `getSession()` corre
  *     ANTES de que exista un `app.owner_id` que fijar.
@@ -30,6 +77,10 @@ import { seedTenant } from "../src/lib/seed-tenant";
  *     es el query que DESCUBRE al tenant (src/lib/api-keys.ts); con RLS encima
  *     devolvería cero filas y nadie podría autenticarse. Se compensa en la
  *     aplicación: todo acceso lleva `user_id` en el `where`.
+ *   - memberships/organizations: `resolveMembership()` (src/lib/organizations.ts)
+ *     traduce persona -> organización para toda request; su resultado ES el
+ *     `app.owner_id`, así que no puede correr detrás de una política. Se compensa
+ *     en la aplicación: todo acceso lleva `user_id`/`org_id`/`id` en el `where`.
  *   - rate_limits/platform_flags: son de la plataforma, no de nadie.
  *   - _prisma_migrations: metadata de Prisma.
  */
@@ -39,10 +90,46 @@ const NON_TENANT_TABLES = new Set([
   "accounts",
   "verifications",
   "api_keys",
+  "organizations",
+  "memberships",
   "rate_limits",
   "platform_flags",
   "_prisma_migrations",
 ]);
+
+/**
+ * Modelo de tenant -> tabla física y columna de dueño. `Record<TenantModel, …>`
+ * obliga en compilación a que cada modelo de TENANT_MODEL_FIELD tenga su fila
+ * aquí (y a que no sobre ninguna); `checkRlsCoverage` comprueba en runtime que la
+ * columna coincide con el campo de TENANT_MODEL_FIELD y que el conjunto de tablas
+ * es exactamente el que tiene RLS en la base.
+ *
+ * Los nombres son constantes de este archivo: es lo único que se interpola en el
+ * SQL crudo de abajo (los valores van siempre como parámetro).
+ */
+const TENANT_TABLES: Record<TenantModel, { table: string; column: string }> = {
+  likedItem: { table: "liked_items", column: "owner_id" },
+  likedItemCustomField: { table: "liked_item_custom_fields", column: "owner_id" },
+  customFieldDefinition: { table: "custom_field_definitions", column: "owner_id" },
+  category: { table: "categories", column: "owner_id" },
+  semanticLink: { table: "semantic_links", column: "owner_id" },
+  semanticCluster: { table: "semantic_clusters", column: "owner_id" },
+  macroCluster: { table: "macro_clusters", column: "owner_id" },
+  graphSnapshot: { table: "graph_snapshots", column: "owner_id" },
+  graphSnapshotCluster: { table: "graph_snapshot_clusters", column: "owner_id" },
+  graphSnapshotMember: { table: "graph_snapshot_members", column: "owner_id" },
+  promptSetting: { table: "prompt_settings", column: "owner_id" },
+  jobRun: { table: "job_runs", column: "owner_id" },
+  // Legado de X: la columna sigue llamándose user_id, pero guarda el id de la org.
+  ingestionCursor: { table: "ingestion_cursor", column: "user_id" },
+  xAuthToken: { table: "x_auth_tokens", column: "user_id" },
+  userQuota: { table: "user_quotas", column: "owner_id" },
+  usageEvent: { table: "usage_events", column: "owner_id" },
+};
+
+const TENANT_ENTRIES = Object.entries(TENANT_TABLES) as Array<
+  [TenantModel, { table: string; column: string }]
+>;
 
 let failures = 0;
 
@@ -55,51 +142,239 @@ function check(name: string, ok: boolean, detail = "") {
   }
 }
 
-function rawCount(rows: Array<{ count: bigint | number }>): number {
+function section(title: string) {
+  console.log(`\n── ${title}`);
+}
+
+type CountRow = { count: number };
+
+function firstCount(rows: CountRow[]): number {
   return Number(rows[0]?.count ?? -1);
 }
 
-async function makeUser(label: string): Promise<string> {
-  const id = randomUUID();
-  await withPlatformBypass((tx) =>
-    tx.user.create({
-      data: {
-        id,
-        name: `QA ${label}`,
-        email: `qa-${label}-${id}@tools4foresight.test`,
-        role: "user",
-      },
-    }),
-  );
-  return id;
+/** `count(*)` de una tabla de tenant con un filtro opcional sobre su columna de dueño. */
+async function countOwner(
+  tx: TenantTx | typeof prisma,
+  spec: { table: string; column: string },
+  filter: { op: "=" | "<>"; ownerId: string } | null,
+): Promise<number> {
+  const where = filter ? ` WHERE "${spec.column}" ${filter.op} $1` : "";
+  const sql = `SELECT count(*)::int AS count FROM "${spec.table}"${where}`;
+  const rows = filter
+    ? await tx.$queryRawUnsafe<CountRow[]>(sql, filter.ownerId)
+    : await tx.$queryRawUnsafe<CountRow[]>(sql);
+  return firstCount(rows);
 }
 
-async function makeItem(ownerId: string, label: string): Promise<string> {
-  return withOwner(ownerId, async (tx) => {
-    const item = await tx.likedItem.create({
-      data: {
-        ownerId,
-        tweetId: `qa:${label}:${randomUUID()}`,
-        authorHandle: `qa_${label}`,
-        tweetText: `señal de prueba de ${label}`,
-        tweetUrl: `https://example.test/${label}`,
-        likedAt: new Date(),
-      },
-      select: { id: true },
-    });
-    return item.id;
+/** Conteo por tabla de las filas de `ownerId`, visto con el bypass de plataforma. */
+async function bankCounts(ownerId: string): Promise<Record<string, number>> {
+  return withPlatformBypass(async (tx) => {
+    const out: Record<string, number> = {};
+    for (const [, spec] of TENANT_ENTRIES) {
+      out[spec.table] = await countOwner(tx, spec, { op: "=", ownerId });
+    }
+    return out;
   });
 }
 
+function camelToSnake(field: string): string {
+  return field.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+}
+
+// ---------------------------------------------------------------------------
+// Siembra: una fila (o más) en CADA tabla de tenant
+// ---------------------------------------------------------------------------
+
 /**
- * Compara el estado real de la base contra las dos listas del código.
+ * Llena el banco de `orgId` con al menos una fila por tabla de TENANT_MODEL_FIELD.
+ * `categories` y `user_quotas` ya las sembró `createOrganization`. Todo dentro de
+ * `withOwner(orgId)`: si alguna tabla rechazara su propio dueño (WITH CHECK mal
+ * escrito), esto revienta aquí.
+ */
+async function seedFullBank(orgId: string, label: string): Promise<string[]> {
+  return withOwner(orgId, async (tx) => {
+    const mkItem = (n: number) =>
+      tx.likedItem.create({
+        data: {
+          ownerId: orgId,
+          tweetId: `qa-tenant:${label}:${n}:${randomUUID()}`,
+          authorHandle: `qa_${label}`,
+          tweetText: `señal de prueba ${n} de ${label}`,
+          tweetUrl: `https://example.test/${label}/${n}`,
+          likedAt: new Date(),
+        },
+        select: { id: true },
+      });
+    const item1 = await mkItem(1);
+    const item2 = await mkItem(2);
+
+    await tx.customFieldDefinition.create({ data: { ownerId: orgId, fieldKey: "qa_campo" } });
+    await tx.likedItemCustomField.create({
+      data: { ownerId: orgId, likedItemId: item1.id, fieldKey: "qa_campo", fieldValue: label },
+    });
+    await tx.semanticLink.create({
+      data: { ownerId: orgId, itemAId: item1.id, itemBId: item2.id, score: 0.9 },
+    });
+    const macro = await tx.macroCluster.create({
+      data: { ownerId: orgId, name: `QA macro ${label}`, summary: "qa", horizon: "H2" },
+      select: { id: true },
+    });
+    const cluster = await tx.semanticCluster.create({
+      data: {
+        ownerId: orgId,
+        name: `QA tema ${label}`,
+        summary: "qa",
+        membersHash: `qa-${label}-${randomUUID()}`,
+        size: 2,
+        macroClusterId: macro.id,
+      },
+      select: { id: true },
+    });
+    const snapshot = await tx.graphSnapshot.create({
+      data: { ownerId: orgId, trigger: "qa", nodes: 2, links: 1, clustersAlive: 1, clustersDead: 0, orphans: 0 },
+      select: { id: true },
+    });
+    await tx.graphSnapshotCluster.create({
+      data: {
+        ownerId: orgId,
+        snapshotId: snapshot.id,
+        clusterId: cluster.id,
+        name: `QA tema ${label}`,
+        size: 2,
+        status: "alive",
+        vitality: 1,
+        velocity30d: 0,
+      },
+    });
+    await tx.graphSnapshotMember.create({
+      data: { ownerId: orgId, snapshotId: snapshot.id, itemId: item1.id, clusterId: cluster.id, vitality: 1 },
+    });
+    await tx.promptSetting.create({ data: { ownerId: orgId, key: `qa_${label}`, value: "qa" } });
+    await tx.jobRun.create({ data: { ownerId: orgId, job: "fetch", status: "ok" } });
+    await tx.ingestionCursor.create({ data: { userId: orgId } });
+    // Token INVENTADO, cifrado con el esquema real (igual que qa-dispatch.ts) para
+    // que la rotación de claves no tropiece con él si la limpieza fallara.
+    await tx.xAuthToken.create({
+      data: {
+        userId: orgId,
+        xUserId: `qa-${label}-${orgId.slice(0, 8)}`,
+        accessToken: encryptToken(`qa-access-${orgId}`),
+        refreshToken: encryptToken(`qa-refresh-${orgId}`),
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+    await tx.usageEvent.create({ data: { ownerId: orgId, kind: "qa", units: 1 } });
+
+    // Con X "conectada", un cron real que corra mientras tanto despacharía jobs a
+    // este banco de prueba con un token falso. Se apaga el pipeline del tenant.
+    await tx.userQuota.update({ where: { ownerId: orgId }, data: { pipelineEnabled: false } });
+
+    return [item1.id, item2.id];
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 1. RLS por tabla
+// ---------------------------------------------------------------------------
+
+/**
+ * Para cada tabla de tenant, desde `withOwner(viewer)`:
+ *   - raw: `owner <> viewer` cuenta 0 (no se ve NINGUNA fila ajena, ni de B ni de
+ *     los bancos reales que haya en la base);
+ *   - raw: `owner = viewer` cuenta ≥ 1 (la prueba tiene dientes: lo propio sí se ve);
+ *   - ORM: `count({ where: { <campo>: other } })` cuenta 0;
+ *   - raw: `DELETE … WHERE owner = other` afecta 0 filas.
+ * Y sin contexto (prisma global, fuera de withOwner): `count(*)` = 0 en todas.
+ */
+async function checkRlsPerTable(viewer: string, other: string, label: string): Promise<void> {
+  const leaks: string[] = [];
+  const blind: string[] = [];
+  const ormLeaks: string[] = [];
+  const crossDeletes: string[] = [];
+
+  await withOwner(viewer, async (tx) => {
+    const delegates = tx as unknown as Record<
+      string,
+      { count: (args: { where: Record<string, string> }) => Promise<number> }
+    >;
+    for (const [model, spec] of TENANT_ENTRIES) {
+      const foreign = await countOwner(tx, spec, { op: "<>", ownerId: viewer });
+      if (foreign !== 0) leaks.push(`${spec.table}=${foreign}`);
+
+      const own = await countOwner(tx, spec, { op: "=", ownerId: viewer });
+      if (own < 1) blind.push(`${spec.table}=${own}`);
+
+      const field = TENANT_MODEL_FIELD[model];
+      const viaOrm = await delegates[model].count({ where: { [field]: other } });
+      if (viaOrm !== 0) ormLeaks.push(`${model}=${viaOrm}`);
+    }
+  });
+
+  // Los DELETE cruzados van en su propia transacción: si alguno afectara filas,
+  // se reporta, pero la transacción se revierte lanzando para no destruir el
+  // banco del otro tenant (son datos de prueba, pero igual).
+  try {
+    await withOwner(viewer, async (tx) => {
+      for (const [, spec] of TENANT_ENTRIES) {
+        const n = await tx.$executeRawUnsafe(
+          `DELETE FROM "${spec.table}" WHERE "${spec.column}" = $1`,
+          other,
+        );
+        if (n !== 0) crossDeletes.push(`${spec.table}=${n}`);
+      }
+      if (crossDeletes.length > 0) throw new Error("rollback: hubo DELETE cruzado");
+    });
+  } catch (error) {
+    if (crossDeletes.length === 0) throw error;
+  }
+
+  const n = TENANT_ENTRIES.length;
+  check(
+    `withOwner(${label}) no ve NINGUNA fila ajena en las ${n} tablas de tenant (raw SQL)`,
+    leaks.length === 0,
+    leaks.join(", "),
+  );
+  check(
+    `withOwner(${label}) sí ve sus propias filas en las ${n} tablas (la prueba tiene dientes)`,
+    blind.length === 0,
+    `sin filas propias: ${blind.join(", ")}`,
+  );
+  check(
+    `withOwner(${label}) ORM count({ owner: otro }) = 0 en los ${n} modelos`,
+    ormLeaks.length === 0,
+    ormLeaks.join(", "),
+  );
+  check(
+    `withOwner(${label}) DELETE de filas del otro tenant afecta 0 filas en las ${n} tablas`,
+    crossDeletes.length === 0,
+    crossDeletes.join(", "),
+  );
+}
+
+async function checkNoContext(): Promise<void> {
+  const visible: string[] = [];
+  for (const [, spec] of TENANT_ENTRIES) {
+    const n = await countOwner(prisma, spec, null);
+    if (n !== 0) visible.push(`${spec.table}=${n}`);
+  }
+  check(
+    `sin set_config (prisma directo) count(*) = 0 en las ${TENANT_ENTRIES.length} tablas de tenant — RLS activo`,
+    visible.length === 0,
+    `${visible.join(", ")}; ¿DATABASE_URL apunta a un rol con BYPASSRLS?`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 4. Cobertura de RLS y FKs
+// ---------------------------------------------------------------------------
+
+/**
+ * Compara el estado real de la base contra las listas del código.
  *
- * No hace falta traducir modelo -> nombre de tabla (`likedItem` -> `liked_items`
- * no es derivable): basta con partir las tablas de `public` en dos por su
- * `rowsecurity` y comprobar que las que NO tienen política son exactamente
- * `NON_TENANT_TABLES`, y que las que sí son tantas como entradas hay en
- * `TENANT_MODEL_FIELD`. Cualquier tabla nueva cae en un lado o en el otro, y las
- * dos direcciones fallan si no se declaró.
+ * Se parten las tablas de `public` en dos por su `rowsecurity`: las que NO tienen
+ * política tienen que ser exactamente `NON_TENANT_TABLES`, y las que sí,
+ * exactamente las de `TENANT_TABLES` (= TENANT_MODEL_FIELD). Cualquier tabla nueva
+ * cae en un lado o en el otro, y las dos direcciones fallan si no se declaró.
  */
 async function checkRlsCoverage(): Promise<void> {
   const tablas = await prisma.$queryRaw<Array<{ tablename: string; rowsecurity: boolean }>>`
@@ -123,73 +398,239 @@ async function checkRlsCoverage(): Promise<void> {
     `declaradas como excepción pero con política: ${declaradasQueSiTienen.join(", ")}`,
   );
 
+  for (const t of ["api_keys", "organizations", "memberships"]) {
+    check(
+      `${t} existe y está en la excepción documentada (descubre al tenant)`,
+      sinRls.includes(t),
+      tablas.some((x) => x.tablename === t)
+        ? `${t} tiene RLS: la resolución de tenant devolvería cero filas`
+        : `la tabla ${t} no existe; ¿falta correr la migración?`,
+    );
+  }
+
+  // Columna declarada aquí == campo de TENANT_MODEL_FIELD.
+  const columnMismatch = TENANT_ENTRIES.filter(
+    ([model, spec]) => camelToSnake(TENANT_MODEL_FIELD[model]) !== spec.column,
+  ).map(([model, spec]) => `${model}: ${TENANT_MODEL_FIELD[model]} vs ${spec.column}`);
   check(
-    "api_keys existe y está en la excepción documentada (resolveApiKey descubre al tenant)",
-    sinRls.includes("api_keys"),
-    tablas.some((t) => t.tablename === "api_keys")
-      ? "api_keys tiene RLS: resolveApiKey devolvería cero filas y nadie podría autenticarse"
-      : "la tabla api_keys no existe; ¿falta correr la migración?",
+    "la columna de dueño de cada tabla coincide con TENANT_MODEL_FIELD",
+    columnMismatch.length === 0,
+    columnMismatch.join(", "),
   );
 
-  const esperadas = Object.keys(TENANT_MODEL_FIELD).length;
+  const esperadas = TENANT_ENTRIES.map(([, s]) => s.table).sort();
+  const faltanRls = esperadas.filter((t) => !conRls.includes(t));
+  const sobranRls = conRls.filter((t) => !esperadas.includes(t));
   check(
-    "hay tantas tablas con RLS como modelos en TENANT_MODEL_FIELD",
-    conRls.length === esperadas,
-    `la base tiene ${conRls.length} con política y TENANT_MODEL_FIELD lista ${esperadas}: ${conRls.join(", ")}`,
+    "las tablas con RLS son EXACTAMENTE las de TENANT_MODEL_FIELD",
+    faltanRls.length === 0 && sobranRls.length === 0,
+    `de tenant sin RLS: [${faltanRls.join(", ")}]; con RLS sin estar en TENANT_MODEL_FIELD: [${sobranRls.join(", ")}]`,
+  );
+
+  // Cada tabla de tenant tiene una política que compara SU columna de dueño
+  // contra app.owner_id, en USING y en WITH CHECK.
+  const policies = await prisma.$queryRaw<
+    Array<{ tablename: string; qual: string | null; with_check: string | null }>
+  >`SELECT tablename, qual, with_check FROM pg_policies WHERE schemaname = 'public'`;
+  const badPolicy: string[] = [];
+  for (const [, spec] of TENANT_ENTRIES) {
+    const mine = policies.filter((p) => p.tablename === spec.table);
+    const ok = mine.some(
+      (p) =>
+        (p.qual ?? "").includes(spec.column) &&
+        (p.qual ?? "").includes("app.owner_id") &&
+        (p.with_check ?? "").includes(spec.column) &&
+        (p.with_check ?? "").includes("app.owner_id"),
+    );
+    if (!ok) badPolicy.push(spec.table);
+  }
+  check(
+    "cada tabla de tenant tiene política USING + WITH CHECK sobre su columna de dueño y app.owner_id",
+    badPolicy.length === 0,
+    `sin política correcta: ${badPolicy.join(", ")}`,
+  );
+
+  // FKs de dueño: todas a organizations(id) ON DELETE CASCADE; ninguna a users.
+  const fks = await prisma.$queryRaw<
+    Array<{ tbl: string; col: string; ref: string; deltype: string }>
+  >`
+    SELECT cl.relname AS tbl, a.attname AS col, rc.relname AS ref, c.confdeltype::text AS deltype
+    FROM pg_constraint c
+    JOIN pg_class cl ON cl.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = cl.relnamespace
+    JOIN pg_class rc ON rc.oid = c.confrelid
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+    WHERE c.contype = 'f' AND n.nspname = 'public'
+  `;
+  const noOrgFk: string[] = [];
+  const stillUsers: string[] = [];
+  for (const [, spec] of TENANT_ENTRIES) {
+    const onOwner = fks.filter((f) => f.tbl === spec.table && f.col === spec.column);
+    if (!onOwner.some((f) => f.ref === "organizations" && f.deltype === "c")) {
+      noOrgFk.push(spec.table);
+    }
+    if (onOwner.some((f) => f.ref === "users")) stillUsers.push(spec.table);
+  }
+  check(
+    "cada columna de dueño tiene FK a organizations(id) ON DELETE CASCADE",
+    noOrgFk.length === 0,
+    `sin esa FK: ${noOrgFk.join(", ")}`,
+  );
+  check(
+    "ninguna columna de dueño sigue con FK a users(id)",
+    stillUsers.length === 0,
+    `todavía apuntan a users: ${stillUsers.join(", ")}`,
   );
 }
 
+// ---------------------------------------------------------------------------
+// 5. Integridad de la migración
+// ---------------------------------------------------------------------------
+
+/**
+ * Sobre TODA la base (no solo los fixtures), con el bypass de plataforma:
+ *   - huérfanos: filas de tenant cuyo dueño no existe en `organizations` = 0;
+ *     membresías cuya org o persona no existe = 0.
+ *   - toda persona preexistente con datos tiene su org unipersonal: la migración
+ *     dejó el banco de cada usuario con owner_id = su users.id, así que todo
+ *     owner_id que TAMBIÉN es un users.id tiene que tener org con ese id y la
+ *     membresía (user_id = id, org_id = id, role = 'org_admin'). Las orgs creadas
+ *     después llevan un uuid propio y no entran en este conjunto.
+ */
+async function checkMigrationIntegrity(): Promise<void> {
+  const orphans = await withPlatformBypass(async (tx) => {
+    const out: string[] = [];
+    for (const [, spec] of TENANT_ENTRIES) {
+      const rows = await tx.$queryRawUnsafe<CountRow[]>(
+        `SELECT count(*)::int AS count FROM "${spec.table}" t
+         WHERE NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = t."${spec.column}")`,
+      );
+      const n = firstCount(rows);
+      if (n !== 0) out.push(`${spec.table}=${n}`);
+    }
+    return out;
+  });
+  check(
+    "cero huérfanos: todo owner_id de toda tabla de tenant existe en organizations",
+    orphans.length === 0,
+    orphans.join(", "),
+  );
+
+  const orphanMemberships = await prisma.$queryRaw<CountRow[]>`
+    SELECT count(*)::int AS count FROM memberships m
+    WHERE NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = m.org_id)
+       OR NOT EXISTS (SELECT 1 FROM users u WHERE u.id = m.user_id)
+  `;
+  check(
+    "cero membresías huérfanas (org o persona inexistente)",
+    firstCount(orphanMemberships) === 0,
+    `hay ${firstCount(orphanMemberships)}`,
+  );
+
+  const union = TENANT_ENTRIES.map(
+    ([, spec]) => `SELECT DISTINCT "${spec.column}" AS id FROM "${spec.table}"`,
+  ).join("\n      UNION\n      ");
+  const sinOrgPropia = await withPlatformBypass((tx) =>
+    tx.$queryRawUnsafe<Array<{ id: string }>>(
+      `SELECT d.id FROM (
+        ${union}
+      ) d
+      JOIN users u ON u.id = d.id
+      WHERE NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = d.id)
+         OR NOT EXISTS (
+           SELECT 1 FROM memberships m
+           WHERE m.user_id = d.id AND m.org_id = d.id AND m.role = 'org_admin'
+         )
+      LIMIT 20`,
+    ),
+  );
+  check(
+    "toda persona preexistente con datos tiene su org unipersonal (id = su id) con membresía org_admin",
+    sinOrgPropia.length === 0,
+    `sin org propia u org_admin: ${sinOrgPropia.map((r) => r.id).join(", ")}`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// main
+// ---------------------------------------------------------------------------
+
 async function main() {
-  const userA = await makeUser("a");
-  const userB = await makeUser("b");
+  const fx = new QaFixtures("tenant");
 
   try {
-    const itemA = await makeItem(userA, "a");
-    const itemB = await makeItem(userB, "b");
-    check("cada tenant pudo crear su señal dentro de withOwner", Boolean(itemA && itemB));
+    // ── Fixtures ───────────────────────────────────────────────────────────
+    const orgA = await fx.createOrg("a");
+    const orgB = await fx.createOrg("b");
+    const A = orgA.orgId;
+    const B = orgB.orgId;
 
-    // 1. Prisma dentro de withOwner(A): solo la señal de A.
-    const seenByA = await withOwner(userA, (tx) => tx.likedItem.findMany({ select: { id: true } }));
+    const memberA = await fx.createUser("a-member");
+    await fx.addMember(A, memberA, "member");
+
+    const itemsA = await seedFullBank(A, "a");
+    const itemsB = await seedFullBank(B, "b");
+    check("cada tenant pudo llenar sus 16 tablas dentro de withOwner", itemsA.length === 2 && itemsB.length === 2);
+
+    // ── 0. createOrganization deja el banco listo ──────────────────────────
+    section("createOrganization");
+    check("el id de una org nueva no es el de su admin (el ownerId NO es un userId)", A !== orgA.adminUserId);
+    const catsA = await withOwner(A, (tx) => tx.category.count());
+    const catsB = await withOwner(B, (tx) => tx.category.count());
     check(
-      "withOwner(A).findMany devuelve exactamente 1 señal (la de A)",
-      seenByA.length === 1 && seenByA[0]?.id === itemA,
+      "createOrganization sembró el catálogo de A",
+      catsA === CATEGORIES.length,
+      `A tiene ${catsA}, plantilla ${CATEGORIES.length}`,
+    );
+    check(
+      "B ve solo su propio catálogo, no el de A",
+      catsB === CATEGORIES.length,
+      `B ve ${catsB}`,
+    );
+    const quotaA = await withOwner(A, (tx) => tx.userQuota.findUnique({ where: { ownerId: A } }));
+    check("createOrganization sembró la cuota de la org", quotaA?.ownerId === A);
+
+    // ── 1. RLS en TODAS las tablas de tenant ───────────────────────────────
+    section("RLS por tabla");
+    await checkRlsPerTable(A, B, "A");
+    await checkRlsPerTable(B, A, "B");
+    await checkNoContext();
+
+    // ── 2. liked_items: las pruebas clásicas ───────────────────────────────
+    section("liked_items: lectura y escritura cruzada");
+    const seenByA = await withOwner(A, (tx) => tx.likedItem.findMany({ select: { id: true } }));
+    check(
+      "withOwner(A).findMany devuelve exactamente las señales de A",
+      seenByA.length === itemsA.length && seenByA.every((r) => itemsA.includes(r.id)),
       `devolvió ${seenByA.length}`,
     );
 
-    // 2. SQL crudo dentro de withOwner(A): la política manda, no el ORM.
-    const rawA = await withOwner(userA, (tx) =>
-      tx.$queryRaw<Array<{ count: bigint }>>`SELECT count(*) AS count FROM liked_items`,
-    );
-    check(
-      "withOwner(A) $queryRaw count(*) sobre liked_items devuelve 1",
-      rawCount(rawA) === 1,
-      `devolvió ${rawCount(rawA)}`,
-    );
-
-    // 3. Lectura cruzada explícita: pedir el id del otro tampoco lo trae.
-    const crossRead = await withOwner(userA, (tx) =>
-      tx.likedItem.findFirst({ where: { id: itemB }, select: { id: true } }),
+    const crossRead = await withOwner(A, (tx) =>
+      tx.likedItem.findFirst({ where: { id: itemsB[0] }, select: { id: true } }),
     );
     check("withOwner(A) no puede leer la señal de B ni pidiéndola por id", crossRead === null);
 
-    // 4. Escritura cruzada: el UPDATE no toca ninguna fila (no falla, no escribe).
-    const crossUpdate = await withOwner(userA, (tx) =>
-      tx.likedItem.updateMany({ where: { id: itemB }, data: { tldr: "intruso" } }),
-    );
+    const crossReadTenantClient = await tenantClient(A).likedItem.findUnique({
+      where: { id: itemsB[0] },
+      select: { id: true },
+    });
     check(
-      "withOwner(A) update de la señal de B afecta 0 filas",
-      crossUpdate.count === 0,
-      `afectó ${crossUpdate.count}`,
+      "tenantClient(A).findUnique por id de B devuelve null (barrera de aplicación)",
+      crossReadTenantClient === null,
     );
 
-    // 5. Escritura con dueño ajeno: WITH CHECK la rechaza aunque el código lo pida.
+    const crossUpdate = await withOwner(A, (tx) =>
+      tx.likedItem.updateMany({ where: { id: itemsB[0] }, data: { tldr: "intruso" } }),
+    );
+    check("withOwner(A) update de la señal de B afecta 0 filas", crossUpdate.count === 0, `afectó ${crossUpdate.count}`);
+
     let insertRejected = false;
     try {
-      await withOwner(userA, (tx) =>
+      await withOwner(A, (tx) =>
         tx.likedItem.create({
           data: {
-            ownerId: userB,
-            tweetId: `qa:intruso:${randomUUID()}`,
+            ownerId: B,
+            tweetId: `qa-tenant:intruso:${randomUUID()}`,
             authorHandle: "qa_intruso",
             tweetText: "señal plantada",
             tweetUrl: "https://example.test/intruso",
@@ -200,47 +641,182 @@ async function main() {
     } catch {
       insertRejected = true;
     }
-    check("withOwner(A) no puede insertar una fila con owner_id de B (WITH CHECK)", insertRejected);
+    check("withOwner(A) no puede insertar una señal con owner_id de B (WITH CHECK)", insertRejected);
 
-    // 6. La prueba de fuego: sin contexto de tenant, la tabla está vacía.
-    const rawNoContext = await prisma.$queryRaw<
-      Array<{ count: bigint }>
-    >`SELECT count(*) AS count FROM liked_items`;
-    check(
-      "sin set_config (prisma directo) count(*) sobre liked_items devuelve 0 — RLS activo",
-      rawCount(rawNoContext) === 0,
-      `devolvió ${rawCount(rawNoContext)}; ¿DATABASE_URL apunta a un rol con BYPASSRLS?`,
-    );
+    let usageRejected = false;
+    try {
+      await withOwner(A, (tx) => tx.usageEvent.create({ data: { ownerId: B, kind: "qa-intruso", units: 1 } }));
+    } catch {
+      usageRejected = true;
+    }
+    check("withOwner(A) no puede cargarle un usage_event a B (WITH CHECK, ahora por owner_id)", usageRejected);
 
-    // 7. El seed del tenant vive detrás de la misma barrera.
-    await seedTenant(userA);
-    const catsA = await withOwner(userA, (tx) => tx.category.count());
-    const catsB = await withOwner(userB, (tx) => tx.category.count());
-    check("seedTenant(A) sembró el catálogo de A", catsA === 10, `A tiene ${catsA}`);
-    check("el catálogo de A no se ve desde B", catsB === 0, `B ve ${catsB}`);
-
-    // 8. El bypass de plataforma sí ve los dos tenants (es lo que usa el seed).
-    // Se cuenta acotando a los dos usuarios de prueba, no la tabla entera: una
-    // base de desarrollo tiene señales reales y un `count()` sin filtro haría
-    // fallar el check por dato, no por una fuga — que es justo lo que este
-    // script existe para detectar. Lo que se afirma es que el bypass ve a LOS
-    // DOS tenants, y para eso los dos ids son la muestra exacta.
     const total = await withPlatformBypass((tx) =>
-      tx.likedItem.count({ where: { ownerId: { in: [userA, userB] } } }),
+      tx.likedItem.count({ where: { ownerId: { in: [A, B] } } }),
     );
-    check("withPlatformBypass ve las señales de ambos tenants", total === 2, `contó ${total}`);
+    check(
+      "withPlatformBypass ve las señales de ambos tenants",
+      total === itemsA.length + itemsB.length,
+      `contó ${total}`,
+    );
 
-    // 9. Cobertura: la lista de tablas con RLS en la base contra las dos listas
-    // que mantiene el código (TENANT_MODEL_FIELD y NON_TENANT_TABLES). Es lo que
-    // convierte las excepciones —`api_keys` la más reciente— en algo declarado y
-    // verificado, no en un hueco que nadie nota hasta que filtra.
+    // ── 3. Membresía: persona -> organización ──────────────────────────────
+    section("Membresía");
+    const resAdminA = await resolveMembership(orgA.adminUserId);
+    const resMemberA = await resolveMembership(memberA);
+    check(
+      "la admin de A resuelve { one, orgId: A, org_admin }",
+      resAdminA.kind === "one" && resAdminA.orgId === A && resAdminA.orgRole === "org_admin",
+      JSON.stringify(resAdminA),
+    );
+    check(
+      "la segunda persona de A resuelve { one, orgId: A, member }",
+      resMemberA.kind === "one" && resMemberA.orgId === A && resMemberA.orgRole === "member",
+      JSON.stringify(resMemberA),
+    );
+
+    if (resAdminA.kind === "one" && resMemberA.kind === "one") {
+      const bankAdmin = await withOwner(resAdminA.orgId, (tx) =>
+        tx.likedItem.findMany({ select: { id: true }, orderBy: { id: "asc" } }),
+      );
+      const bankMember = await withOwner(resMemberA.orgId, (tx) =>
+        tx.likedItem.findMany({ select: { id: true }, orderBy: { id: "asc" } }),
+      );
+      check(
+        "las dos personas de A ven el MISMO banco (mismas señales)",
+        JSON.stringify(bankAdmin) === JSON.stringify(bankMember) && bankAdmin.length === itemsA.length,
+        `admin ve ${bankAdmin.length}, miembro ve ${bankMember.length}`,
+      );
+    }
+
+    const resAdminB = await resolveMembership(orgB.adminUserId);
+    check(
+      "la admin de B resuelve B, no A",
+      resAdminB.kind === "one" && resAdminB.orgId === B,
+      JSON.stringify(resAdminB),
+    );
+
+    const loner = await fx.createUser("sin-org");
+    const resLoner = await resolveMembership(loner);
+    check("persona sin organización -> resolveMembership = none", resLoner.kind === "none", JSON.stringify(resLoner));
+    check("resolveMembership('') = none (nunca resuelve sin persona)", (await resolveMembership("")).kind === "none");
+
+    const twoOrgs = await fx.createUser("dos-orgs");
+    await fx.addMember(A, twoOrgs, "member");
+    await fx.addMember(B, twoOrgs, "member");
+    const resTwo = await resolveMembership(twoOrgs);
+    check(
+      "persona con 2 membresías -> resolveMembership = many con las dos orgs",
+      resTwo.kind === "many" && resTwo.orgIds.length === 2 && resTwo.orgIds.includes(A) && resTwo.orgIds.includes(B),
+      JSON.stringify(resTwo),
+    );
+    check(
+      "en el caso many NO se elige ninguna org (no hay orgId en el resultado)",
+      !("orgId" in resTwo),
+      JSON.stringify(resTwo),
+    );
+
+    let alreadyErr: unknown = null;
+    const dupName = `QA tenant duplicada ${randomUUID()}`;
+    try {
+      await createOrganization({ name: dupName, adminUserId: orgA.adminUserId });
+    } catch (error) {
+      alreadyErr = error;
+    }
+    check(
+      "createOrganization rechaza a una persona que ya tiene org (AlreadyInOrganizationError)",
+      alreadyErr instanceof AlreadyInOrganizationError,
+      String(alreadyErr),
+    );
+    const dupCreated = await prisma.organization.count({ where: { name: dupName } });
+    check("…y no dejó una org a medias (la transacción se revirtió)", dupCreated === 0, `quedaron ${dupCreated}`);
+
+    let unknownErr: unknown = null;
+    try {
+      await createOrganization({ name: "QA tenant fantasma", adminUserId: randomUUID() });
+    } catch (error) {
+      unknownErr = error;
+    }
+    check(
+      "createOrganization rechaza a una persona inexistente (UnknownUserError)",
+      unknownErr instanceof UnknownUserError,
+      String(unknownErr),
+    );
+
+    const ghostOrg = randomUUID();
+    let seedFailed = false;
+    try {
+      await seedTenant(ghostOrg);
+    } catch {
+      seedFailed = true;
+    }
+    check("seedTenant de una org inexistente falla (FK a organizations)", seedFailed);
+    const ghostRows = await bankCounts(ghostOrg);
+    check(
+      "…y no dejó filas sueltas de esa org",
+      Object.values(ghostRows).every((n) => n === 0),
+      JSON.stringify(ghostRows),
+    );
+
+    // ── 6. Cascade ──────────────────────────────────────────────────────────
+    section("Cascade");
+    const orgX = await fx.createOrg("x");
+    await seedFullBank(orgX.orgId, "x");
+    const xBefore = await bankCounts(orgX.orgId);
+    const aBefore = await bankCounts(A);
+    check(
+      "el banco de X tiene filas en las 16 tablas antes de borrarla",
+      Object.values(xBefore).every((n) => n >= 1),
+      JSON.stringify(xBefore),
+    );
+
+    await withPlatformBypass((tx) => tx.organization.delete({ where: { id: orgX.orgId } }));
+
+    const xAfter = await bankCounts(orgX.orgId);
+    const aAfter = await bankCounts(A);
+    check(
+      "borrar la org X se lleva su banco entero (0 filas en las 16 tablas)",
+      Object.values(xAfter).every((n) => n === 0),
+      JSON.stringify(xAfter),
+    );
+    check(
+      "borrar la org X no toca el banco de A",
+      JSON.stringify(aAfter) === JSON.stringify(aBefore),
+      `antes ${JSON.stringify(aBefore)}, después ${JSON.stringify(aAfter)}`,
+    );
+    const xMemberships = await prisma.membership.count({ where: { orgId: orgX.orgId } });
+    check("borrar la org X borra sus membresías", xMemberships === 0, `quedaron ${xMemberships}`);
+    const xAdminStill = await prisma.user.count({ where: { id: orgX.adminUserId } });
+    check("borrar la org X NO borra a su persona admin", xAdminStill === 1);
+    check(
+      "la ex-admin de X queda sin organización (none)",
+      (await resolveMembership(orgX.adminUserId)).kind === "none",
+    );
+
+    // Al revés: borrar una persona no borra ningún banco.
+    await withPlatformBypass((tx) => tx.user.delete({ where: { id: memberA } }));
+    const aAfterPerson = await bankCounts(A);
+    check(
+      "borrar a una persona miembro no toca el banco de su org",
+      JSON.stringify(aAfterPerson) === JSON.stringify(aBefore),
+      `antes ${JSON.stringify(aBefore)}, después ${JSON.stringify(aAfterPerson)}`,
+    );
+    const resAdminAfter = await resolveMembership(orgA.adminUserId);
+    check(
+      "la admin de A sigue resolviendo A tras borrar al miembro",
+      resAdminAfter.kind === "one" && resAdminAfter.orgId === A,
+      JSON.stringify(resAdminAfter),
+    );
+
+    // ── 4. Cobertura ────────────────────────────────────────────────────────
+    section("Cobertura de RLS y FKs");
     await checkRlsCoverage();
+
+    // ── 5. Integridad de la migración ──────────────────────────────────────
+    section("Integridad de la migración de organizaciones");
+    await checkMigrationIntegrity();
   } finally {
-    await withPlatformBypass(async (tx) => {
-      // Cascade: se lleva señales, categorías, cuota y todo lo del tenant.
-      await tx.user.deleteMany({ where: { id: { in: [userA, userB] } } });
-    });
-    console.log("\n[cleanup] usuarios de prueba borrados");
+    await fx.cleanup();
     await prisma.$disconnect();
   }
 

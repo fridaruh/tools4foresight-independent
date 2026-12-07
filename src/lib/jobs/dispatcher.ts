@@ -78,10 +78,10 @@ export async function listTenants(job: JobName): Promise<TenantSelection> {
   const rows = await withPlatformBypass((tx) =>
     tx.userQuota.findMany({
       select: {
-        userId: true,
+        ownerId: true,
         pipelineEnabled: true,
         graphDirtyAt: true,
-        user: {
+        owner: {
           select: {
             xAuthToken: { select: { id: true } },
             ingestionCursor: { select: { retryAfter: true } },
@@ -97,25 +97,25 @@ export async function listTenants(job: JobName): Promise<TenantSelection> {
 
   for (const row of rows) {
     if (!row.pipelineEnabled) {
-      skipped.push({ ownerId: row.userId, reason: "pipeline_disabled" });
+      skipped.push({ ownerId: row.ownerId, reason: "pipeline_disabled" });
       continue;
     }
-    if (!row.user.xAuthToken) {
-      skipped.push({ ownerId: row.userId, reason: "x_not_connected" });
+    if (!row.owner.xAuthToken) {
+      skipped.push({ ownerId: row.ownerId, reason: "x_not_connected" });
       continue;
     }
     if (job === "ingest") {
-      const retryAfter = row.user.ingestionCursor?.retryAfter;
+      const retryAfter = row.owner.ingestionCursor?.retryAfter;
       if (retryAfter && retryAfter.getTime() > now) {
-        skipped.push({ ownerId: row.userId, reason: "x_rate_limited" });
+        skipped.push({ ownerId: row.ownerId, reason: "x_rate_limited" });
         continue;
       }
     }
     if (job === "graph" && row.graphDirtyAt === null) {
-      skipped.push({ ownerId: row.userId, reason: "graph_not_dirty" });
+      skipped.push({ ownerId: row.ownerId, reason: "graph_not_dirty" });
       continue;
     }
-    eligible.push(row.userId);
+    eligible.push(row.ownerId);
   }
 
   return { eligible, skipped };

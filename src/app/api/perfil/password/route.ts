@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getSessionUser } from "@/lib/require-user";
+import { requireIdentityApi } from "@/lib/require-user";
 
 const MIN_PASSWORD_LENGTH = 8; // mismo mínimo que el signup (src/lib/auth.ts)
 
@@ -11,10 +11,8 @@ const MIN_PASSWORD_LENGTH = 8; // mismo mínimo que el signup (src/lib/auth.ts)
 // sin pedir la actual — la sesión activa es la prueba de identidad, igual
 // que en el propio magic link.
 export async function POST(request: NextRequest) {
-  const user = await getSessionUser();
-  if (!user) {
-    return NextResponse.json({ ok: false, error: "Necesitas una cuenta" }, { status: 401 });
-  }
+  const user = await requireIdentityApi();
+  if (user instanceof NextResponse) return user;
 
   const body = (await request.json()) as { currentPassword?: string; newPassword?: string };
   const newPassword = body.newPassword ?? "";

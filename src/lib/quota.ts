@@ -1,6 +1,9 @@
 /**
  * Cuotas diarias por tenant (`user_quotas` / `usage_events`).
  *
+ * El tenant es la ORGANIZACIÓN: `ownerId` es un `organizations.id` (columna
+ * `owner_id`). El prefijo `user_` de las tablas es histórico.
+ *
  * `reserveQuota` es la única forma correcta de gastar cupo: reserva ANTES de
  * pagar el costo real (una página de X, un item analizado), nunca después. Es
  * atómica vía un `UPDATE ... WHERE used + n <= limit RETURNING` — dos
@@ -24,7 +27,7 @@ function nextWindowReset(from: Date): Date {
 }
 
 /**
- * Reserva `n` unidades de cupo de `kind` para `userId`, atómicamente.
+ * Reserva `n` unidades de cupo de `kind` para el tenant `ownerId`, atómicamente.
  *
  * Primero, si la ventana ya venció (`windowResetAt` quedó en el pasado),
  * resetea los contadores del día y corre `windowResetAt` al próximo 00:00 UTC.
@@ -32,17 +35,17 @@ function nextWindowReset(from: Date): Date {
  * límite, lo escribe y devuelve `true`; si no hay cupo, no toca nada y
  * devuelve `false`.
  *
- * DEBE llamarse dentro de `withOwner(userId, tx => reserveQuota(tx, userId, ...))`.
+ * DEBE llamarse dentro de `withOwner(ownerId, tx => reserveQuota(tx, ownerId, ...))`.
  */
 export async function reserveQuota(
   tx: TenantTx,
-  userId: string,
+  ownerId: string,
   kind: QuotaKind,
   n: number,
 ): Promise<boolean> {
   const now = new Date();
 
-  const quota = await tx.userQuota.findUnique({ where: { userId } });
+  const quota = await tx.userQuota.findUnique({ where: { ownerId } });
   if (!quota) return false;
 
   if (quota.windowResetAt.getTime() < now.getTime()) {
@@ -50,7 +53,7 @@ export async function reserveQuota(
     // ventana vencida, solo una hace el reset (la otra afecta 0 filas y sigue
     // con el intento de reserva de abajo, que ya ve los contadores en 0).
     await tx.userQuota.updateMany({
-      where: { userId, windowResetAt: quota.windowResetAt },
+      where: { ownerId, windowResetAt: quota.windowResetAt },
       data: {
         xPagesUsedToday: 0,
         analyzeUsedToday: 0,
@@ -61,18 +64,18 @@ export async function reserveQuota(
 
   const reserved =
     kind === "x_pages"
-      ? await tx.$queryRaw<Array<{ user_id: string }>>`
+      ? await tx.$queryRaw<Array<{ owner_id: string }>>`
           UPDATE user_quotas
           SET x_pages_used_today = x_pages_used_today + ${n}
-          WHERE user_id = ${userId}
+          WHERE owner_id = ${ownerId}
             AND x_pages_used_today + ${n} <= x_pages_per_day
-          RETURNING user_id`
-      : await tx.$queryRaw<Array<{ user_id: string }>>`
+          RETURNING owner_id`
+      : await tx.$queryRaw<Array<{ owner_id: string }>>`
           UPDATE user_quotas
           SET analyze_used_today = analyze_used_today + ${n}
-          WHERE user_id = ${userId}
+          WHERE owner_id = ${ownerId}
             AND analyze_used_today + ${n} <= analyze_items_per_day
-          RETURNING user_id`;
+          RETURNING owner_id`;
 
   return reserved.length > 0;
 }
@@ -80,7 +83,7 @@ export async function reserveQuota(
 /** Registra una llamada externa (auditoría de costo por tenant). */
 export async function recordUsage(
   tx: TenantTx,
-  userId: string,
+  ownerId: string,
   kind: string,
   units: number,
   tokensIn?: number,
@@ -88,7 +91,7 @@ export async function recordUsage(
 ): Promise<void> {
   await tx.usageEvent.create({
     data: {
-      userId,
+      ownerId,
       kind,
       units,
       tokensIn: tokensIn ?? null,

@@ -30,12 +30,14 @@
 import type { TenantTx } from "@/lib/tenant-db";
 import { HORIZONS, type HorizonKey } from "@/lib/horizons";
 import { MACRO_THEME_SELECT, toMacroTheme, type MacroThemeDTO } from "@/lib/public-dto";
+import { withSignalVisibility, type SignalViewer } from "@/lib/public-visibility";
 
 export type HorizonCounts = { themeCount: number; signalCount: number; vitalitySum: number };
 
 export async function horizonCounts(
   tx: TenantTx,
   ownerId: string,
+  viewer: SignalViewer,
 ): Promise<Record<HorizonKey, HorizonCounts>> {
   const [grouped, signalCounts] = await Promise.all([
     tx.semanticCluster.groupBy({
@@ -48,13 +50,16 @@ export async function horizonCounts(
     // `size` es la foto de la última corrida del grafo y puede haber quedado
     // desfasado si algo cambió después. Las filas de ahora son la verdad de ahora.
     //
-    // Sin filtro de `publishStatus`, a diferencia del origen: aquí la persona ve su
-    // banco entero (PLAN_MCP §0.2). En la práctica el filtro tampoco haría nada —
-    // `clusterId` solo lo escribe el job de grafo, que únicamente mira señales
-    // publicadas — pero dejarlo escrito insinuaría un scope que ya no existe.
+    // Con la visibilidad del ROL (public-visibility.ts): un `member` solo cuenta
+    // publicadas. `clusterId` lo escribe el job de grafo mirando solo publicadas,
+    // pero una señal que volvió a `pending` después conserva su `clusterId` hasta
+    // la siguiente corrida — sin este filtro, un member la contaría.
     tx.likedItem.groupBy({
       by: ["clusterId"],
-      where: { ownerId, cluster: { status: "alive", horizon: { in: [...HORIZONS] } } },
+      where: withSignalVisibility(viewer, {
+        ownerId,
+        cluster: { status: "alive", horizon: { in: [...HORIZONS] } },
+      }),
       _count: { _all: true },
     }),
   ]);

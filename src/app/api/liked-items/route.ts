@@ -3,7 +3,7 @@ import { withOwner } from "@/lib/tenant-db";
 import { buildWhere, filtersFromSearchParams } from "@/lib/liked-items-query";
 import { toBoardItem } from "@/lib/board-item";
 import { InvalidLinkError, manualItemInput, normalizeLinkUrl } from "@/lib/manual-link";
-import { requireUserApi } from "@/lib/require-user";
+import { requireUserApi, requireOrgAdminApi } from "@/lib/require-user";
 
 const DEFAULT_LIMIT = 60;
 
@@ -16,19 +16,19 @@ export async function GET(request: NextRequest) {
   const limit = Math.min(Number(searchParams.get("limit")) || DEFAULT_LIMIT, 100);
   const offset = Math.max(Number(searchParams.get("offset")) || 0, 0);
 
-  // Ya no hay recorte por rol: cada usuario es dueño de su banco y lo ve completo.
-  // El alcance lo pone el ownerId. `scope=published` sigue existiendo como filtro
-  // opcional de la UI, no como regla de seguridad.
+  // El alcance lo pone el ownerId (la organización). Un `member` solo ve lo
+  // publicado (regla de seguridad); el `org_admin` ve todo y `scope=published` es
+  // solo un filtro opcional de la UI.
   const where = buildWhere(filters);
-  where.ownerId = user.userId;
-  if (searchParams.get("scope") === "published") {
+  where.ownerId = user.orgId;
+  if (user.orgRole === "member" || searchParams.get("scope") === "published") {
     where.publishStatus = "published";
   }
 
   // Paginacion por offset y no por cursor: el orden es por `likedAt`, que tiene
   // empates (varios items historicos comparten fecha), y un cursor sobre un campo
   // no unico se salta filas.
-  const [items, total] = await withOwner(user.userId, (tx) =>
+  const [items, total] = await withOwner(user.orgId, (tx) =>
     Promise.all([
       tx.likedItem.findMany({
         where,
@@ -55,7 +55,7 @@ export async function GET(request: NextRequest) {
  * porque juntos tardan mas de lo que un formulario debe quedarse esperando.
  */
 export async function POST(request: NextRequest) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
   const { url: rawUrl } = (await request.json()) as { url?: string };
@@ -73,15 +73,15 @@ export async function POST(request: NextRequest) {
   // Se busca por las dos columnas: un enlace que ya llego por un like de X vive en
   // `contentUrl`, y uno agregado a mano en las dos. Agregarlo otra vez duplicaria la
   // fila en el catalogo sin que nada mas lo impida (el unique es sobre `tweetId`).
-  const result = await withOwner(user.userId, async (tx) => {
+  const result = await withOwner(user.orgId, async (tx) => {
     const existing = await tx.likedItem.findFirst({
-      where: { ownerId: user.userId, OR: [{ contentUrl: url }, { tweetUrl: url }] },
+      where: { ownerId: user.orgId, OR: [{ contentUrl: url }, { tweetUrl: url }] },
       include: { customFields: true },
     });
     if (existing) return { status: 409 as const, item: existing };
 
     const item = await tx.likedItem.create({
-      data: manualItemInput(url, user.userId),
+      data: manualItemInput(url, user.orgId),
       include: { customFields: true },
     });
     return { status: 201 as const, item };

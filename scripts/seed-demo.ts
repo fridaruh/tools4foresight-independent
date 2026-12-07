@@ -3,24 +3,27 @@
  *
  *   npm run seed:demo
  *
- * Crea (o recrea) `demo@individual.local` con una contraseña conocida y le
- * siembra un tenant COMPLETO y creíble: X conectada, 43 señales (40 de likes +
+ * Crea (o recrea) `demo@individual.local` con una contraseña conocida, una
+ * organización de demo con esa persona como `org_admin` (el tenant es la
+ * ORGANIZACIÓN desde la Fase 1) y le siembra un banco COMPLETO y creíble: X conectada, 43 señales (40 de likes +
  * 3 enlaces manuales) con categoría, PESTEL, TL;DR, impacto y por qué importa,
  * 18 publicadas con embedding sintético y un grafo ya corrido con tres temas.
  * Con eso, las seis pantallas de la app se ven pobladas y las capturas enseñan
  * "así se usa" en vez de estados vacíos.
  *
- * Idempotente por la vía dura: si el usuario existe, se BORRA (cascade se lleva
- * todo su tenant) y se vuelve a crear. Así una segunda corrida no acumula
+ * Idempotente por la vía dura: si el usuario existe, se BORRAN sus
+ * organizaciones de demo (cascade se lleva todo el banco) y después la persona, y
+ * se vuelve a crear. Borrar la persona sola ya no basta: el banco cuelga de la
+ * organización, no de ella. Así una segunda corrida no acumula
  * señales duplicadas ni temas fantasma, y la captura es siempre la misma.
  *
  * Por qué se crea con `auth.api.signUpEmail` y no con un INSERT: el hash de la
  * contraseña lo decide better-auth (scrypt con su propio formato). Adivinarlo a
  * mano es la clase de detalle que se rompe en silencio en la siguiente versión
  * de la librería; pasar por la API garantiza que el login del script de capturas
- * funcione. El hook `databaseHooks.user.create.after` corre `seedTenant`, así que
- * el catálogo de categorías y la cuota quedan sembrados; igual se vuelve a
- * llamar explícitamente porque es idempotente y no queremos depender del hook.
+ * funcione. El registro ya NO crea banco: lo crea `createOrganization()` (org +
+ * membresía + cuota + catálogo de categorías), igual que lo haría la platform
+ * admin.
  *
  * NADA de esto es un secreto real: el token de X es una cadena inventada que se
  * cifra con token-crypto para que las columnas tengan la forma correcta. Nunca
@@ -47,7 +50,7 @@ process.env.GRAPH_HALF_LIFE_DAYS = "30";
 
 import { prisma } from "../src/lib/prisma";
 import { withOwner, withPlatformBypass, type TenantTx } from "../src/lib/tenant-db";
-import { seedTenant } from "../src/lib/seed-tenant";
+import { createOrganization } from "../src/lib/organizations";
 import { auth } from "../src/lib/auth";
 import { encryptToken } from "../src/lib/token-crypto";
 import { MANUAL_SOURCE, MANUAL_LIKED_AT_SOURCE } from "../src/lib/manual-link";
@@ -56,6 +59,8 @@ import type { JobContext } from "../src/lib/jobs/types";
 export const DEMO_EMAIL = "demo@individual.local";
 export const DEMO_PASSWORD = "DemoIndividual2026!";
 const DEMO_NAME = "Frida (demo)";
+const DEMO_ORG_NAME = "Individual (demo)";
+const DEMO_ORG_FOCUS = "Futuros de la IA, la regulación y el trabajo — banco de demo para capturas.";
 
 const EMBED_DIMS = 1536;
 /** Cuántos grupos temáticos forman los embeddings sintéticos. */
@@ -981,15 +986,47 @@ async function startOllamaMock(): Promise<Server> {
 // Usuario
 // ---------------------------------------------------------------------------
 
-/** Borra el usuario de demo si existe. El cascade del schema se lleva su tenant. */
+/**
+ * Borra el usuario de demo si existe, y antes su(s) organización(es) de demo.
+ *
+ * Solo se borra una organización si TODAS sus membresías son de la persona de
+ * demo: si alguien la hubiera agregado como miembro a una org real, esa org no se
+ * toca (se borra solo la membresía, por el cascade de `users`). `organizations` y
+ * `memberships` no tienen RLS; el `where` lleva siempre el userId / los orgIds.
+ */
 async function dropDemoUser(): Promise<void> {
-  const deleted = await withPlatformBypass((tx) =>
-    tx.user.deleteMany({ where: { email: DEMO_EMAIL } }),
-  );
+  const user = await prisma.user.findUnique({ where: { email: DEMO_EMAIL }, select: { id: true } });
+  if (!user) return;
+
+  const memberships = await prisma.membership.findMany({
+    where: { userId: user.id },
+    select: { orgId: true },
+  });
+  const candidateOrgIds = memberships.map((m) => m.orgId);
+  const othersInside = await prisma.membership.findMany({
+    where: { orgId: { in: candidateOrgIds }, userId: { not: user.id } },
+    select: { orgId: true },
+  });
+  const shared = new Set(othersInside.map((m) => m.orgId));
+  const demoOrgIds = candidateOrgIds.filter((id) => !shared.has(id));
+
+  if (demoOrgIds.length > 0) {
+    const orgs = await withPlatformBypass(
+      (tx) => tx.organization.deleteMany({ where: { id: { in: demoOrgIds } } }),
+      { timeoutMs: 120_000, maxWaitMs: 20_000 },
+    );
+    log(`[demo] organización(es) de demo anterior(es) borrada(s) (${orgs.count})`);
+  }
+  if (shared.size > 0) {
+    log(`[demo] AVISO: la persona de demo era miembro de ${shared.size} org(s) con otras personas; no se tocaron`);
+  }
+
+  const deleted = await withPlatformBypass((tx) => tx.user.deleteMany({ where: { id: user.id } }));
   if (deleted.count > 0) log(`[demo] usuario anterior borrado (${deleted.count})`);
 }
 
-async function createDemoUser(): Promise<string> {
+/** Crea la persona de demo y su organización. Devuelve el ownerId (= id de la org). */
+async function createDemoTenant(): Promise<string> {
   // La API de better-auth escribe el hash con su propio formato; hacerlo a mano
   // sería adivinar. Devuelve el usuario recién creado.
   const result = await auth.api.signUpEmail({
@@ -997,23 +1034,29 @@ async function createDemoUser(): Promise<string> {
   });
   const userId = result.user?.id;
   if (!userId) throw new Error("signUpEmail no devolvió un usuario");
-  // El hook `after` ya llamó a seedTenant, pero es idempotente y no queremos que
-  // la demo dependa de que el hook siga existiendo.
-  await seedTenant(userId);
   log(`[demo] usuario creado: ${DEMO_EMAIL} (${userId})`);
-  return userId;
+
+  // Org + membresía org_admin + cuota + categorías, en una transacción.
+  const org = await createOrganization({
+    name: DEMO_ORG_NAME,
+    focus: DEMO_ORG_FOCUS,
+    adminUserId: userId,
+  });
+  log(`[demo] organización creada: ${org.name} (${org.orgId})`);
+  return org.orgId;
 }
 
 // ---------------------------------------------------------------------------
 // Siembra del tenant
 // ---------------------------------------------------------------------------
 
-async function seedConnections(tx: TenantTx, userId: string): Promise<void> {
+/** `userId` en las tablas legadas de X guarda el id de la ORGANIZACIÓN. */
+async function seedConnections(tx: TenantTx, ownerId: string): Promise<void> {
   // Token de X INVENTADO, cifrado con el esquema real para que las columnas
   // tengan la forma correcta. No sirve para llamar a la API de X, y así debe ser.
   await tx.xAuthToken.create({
     data: {
-      userId,
+      userId: ownerId,
       xUserId: "1487234981234567890",
       xUsername: "fridaruh",
       accessToken: encryptToken(`demo-access-token-${randomUUID()}`),
@@ -1026,7 +1069,7 @@ async function seedConnections(tx: TenantTx, userId: string): Promise<void> {
 
   await tx.ingestionCursor.create({
     data: {
-      userId,
+      userId: ownerId,
       lastTweetId: snowflakeFor(daysAgo(1, 9, 12), 7),
       lastRunAt: daysAgo(0, 6, 2),
       lastStatus: "ok",
@@ -1038,12 +1081,12 @@ async function seedConnections(tx: TenantTx, userId: string): Promise<void> {
 
 }
 
-async function seedQuota(tx: TenantTx, userId: string): Promise<void> {
+async function seedQuota(tx: TenantTx, ownerId: string): Promise<void> {
   const reset = new Date(now);
   reset.setUTCHours(0, 0, 0, 0);
   reset.setUTCDate(reset.getUTCDate() + 1);
   await tx.userQuota.update({
-    where: { userId },
+    where: { ownerId },
     data: {
       xPagesUsedToday: 1,
       analyzeUsedToday: 37,
@@ -1196,7 +1239,7 @@ async function seedUsageAndJobs(tx: TenantTx, ownerId: string): Promise<void> {
     data: Array.from({ length: 45 }, (_, i) => {
       const spec = kinds[i % kinds.length];
       return {
-        userId: ownerId,
+        ownerId,
         kind: spec.kind,
         units: spec.units,
         tokensIn: spec.tokensIn ?? null,
@@ -1305,7 +1348,7 @@ async function main(): Promise<void> {
 
   try {
     await dropDemoUser();
-    const ownerId = await createDemoUser();
+    const ownerId = await createDemoTenant();
 
     const items = await withOwner(
       ownerId,
@@ -1326,7 +1369,7 @@ async function main(): Promise<void> {
 
     // El job solo procesa tenants marcados como sucios.
     await withPlatformBypass((tx) =>
-      tx.userQuota.update({ where: { userId: ownerId }, data: { graphDirtyAt: new Date() } }),
+      tx.userQuota.update({ where: { ownerId }, data: { graphDirtyAt: new Date() } }),
     );
 
     const result = await runGraph(ctxFor(ownerId));

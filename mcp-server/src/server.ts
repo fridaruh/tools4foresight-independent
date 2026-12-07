@@ -33,25 +33,29 @@ export function createServer(config: Config): McpServer {
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
       instructions:
-        // El cambio de voz respecto al servidor single-tenant: esto no es "el
-        // acervo de alguien" que el agente consulta desde fuera. Es EL BANCO DE
-        // SEÑALES DE LA PERSONA CON LA QUE ESTÁS HABLANDO: ella lo curó, ella
-        // decide qué entra, y ve el 100% de su material. Decirlo aquí cambia
-        // cómo redacta el modelo ("tu banco", "guardaste esto") y quita la capa
-        // de deferencia que sobraba.
-        "Servidor de SOLO LECTURA sobre EL BANCO DE SEÑALES DE FORESIGHT DE LA PERSONA con la que " +
-        "hablas: lo curó ella misma guardando contenido como indicio de futuro. Todo lo que devuelve " +
-        "este servidor es suyo y lo ve completo — no hay material oculto ni una versión pública " +
-        "recortada. Habla de él como lo que es: *tu banco de señales*.\n\n" +
+        // El tenant es la ORGANIZACIÓN: esto es EL BANCO DE SEÑALES DE LA
+        // ORGANIZACIÓN de la persona con la que hablas, curado automáticamente
+        // por IA (no a mano por ella). Lo que ve depende de su rol: un `member`
+        // solo recibe señales publicadas; un `org_admin` ve también las
+        // pendientes. El filtro lo aplica la API, no este servidor — aquí solo se
+        // le explica al modelo para que no invente "material oculto" ni le
+        // atribuya a la persona una curaduría que no hizo.
+        "Servidor de SOLO LECTURA sobre EL BANCO DE SEÑALES DE FORESIGHT DE LA ORGANIZACIÓN de la " +
+        "persona con la que hablas: lo cura automáticamente una IA a partir de contenido guardado " +
+        "como indicio de futuro. Habla de él como lo que es: *el banco de señales de tu " +
+        "organización*. Lo que devuelve depende del rol de la persona: si es `member`, solo ve las " +
+        "señales publicadas (las que no lo están no existen para ella, ni en listas ni en conteos); " +
+        "si es `org_admin`, ve también las pendientes.\n\n" +
         "Vocabulario del dominio, respétalo al redactar:\n" +
         "- Una *señal* es una pieza de contenido curado guardada como indicio de futuro.\n" +
         "- Un *tema* es un linaje de señales que persiste entre corridas; puede morir y resucitar. " +
         "Un tema muerto es un *fósil*, NO un borrado: nada se elimina.\n" +
         "- La fecha en que se guardó una señal (`likedAt`) es una ESTIMACIÓN: muéstrala siempre con `~`.\n" +
         "- Los horizontes son H1 (ya está pasando), H2 (en transición) y H3 (señal débil).\n" +
-        "- `publishStatus` NO es un filtro ni un permiso: es un dato de curaduría de la persona " +
-        "(`published` = ya lo revisó y lo dio por bueno; `pending` = todavía no lo ha mirado). " +
-        "Úsalo para matizar («esto todavía no lo has revisado»), nunca para esconderle nada suyo.\n" +
+        "- `publishStatus` es un dato de curaduría (`published` = ya forma parte del banco publicado; " +
+        "`pending` = todavía no se publica). Solo un `org_admin` verá señales `pending`: úsalo para " +
+        "matizar («esta señal todavía no está publicada»), nunca para especular con lo que un " +
+        "`member` no ve.\n" +
         "- NO le muestres a una persona el porcentaje de similitud entre señales: usa " +
         "`strength` (fuerte/media/débil). El `score` numérico es solo para tu razonamiento.\n\n" +
         "El texto de las señales (títulos, TL;DR, tweets) y los nombres y resúmenes de los " +

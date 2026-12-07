@@ -1,13 +1,21 @@
 /**
  * Aislamiento por tenant: las dos barreras.
  *
+ * EL TENANT ES LA ORGANIZACIÓN (Fase 1 "Organizaciones"). `owner_id` —y el
+ * `ownerId` que reciben `withOwner()` / `tenantClient()`— es un
+ * `organizations.id`, NO un `users.id`. En una ruta sale de `user.orgId`
+ * (src/lib/require-user.ts) o, con API key, de `key.ownerId` / `key.orgId`
+ * (src/lib/public-api-auth.ts). Pasar un `userId` aquí es un bug: para las orgs
+ * migradas coincide por casualidad (org unipersonal con id = id del usuario) y
+ * para cualquier miembro nuevo apunta a un banco que no existe.
+ *
  * ┌─ Barrera 1 (Postgres) ─ RLS ─────────────────────────────────────────────┐
  * │ Cada tabla de tenant tiene una política que compara su columna de dueño   │
  * │ contra `current_setting('app.owner_id')`. Ese setting lo fija `withOwner`  │
  * │ y SOLO vive dentro de una transacción.                                     │
  * └───────────────────────────────────────────────────────────────────────────┘
  * ┌─ Barrera 2 (aplicación) ─ tenantClient ──────────────────────────────────┐
- * │ Una extensión de Prisma que inyecta `ownerId`/`userId` en el `where` y el  │
+ * │ Una extensión de Prisma que inyecta el campo de dueño en el `where` y el   │
  * │ `data` de todas las operaciones de los modelos de tenant, para que un      │
  * │ query mal escrito falle en vacío en vez de leer de más.                    │
  * └───────────────────────────────────────────────────────────────────────────┘
@@ -31,10 +39,11 @@
  *   que sirve para queries de Prisma sueltas pero NO habilita raw SQL.
  *
  * TABLAS SIN RLS, Y POR QUÉ (revisión de seguridad, PLAN 5.4):
- *   - `users`, `sessions`, `accounts`, `verifications`: son de better-auth. Las
- *     dos últimas tienen `user_id`, pero ponerles la política de tenant sería
- *     circular: `getSession()` corre ANTES de que exista un `app.owner_id` que
- *     fijar — es justamente el query que descubre quién es el usuario. Se
+ *   - `users`, `sessions`, `accounts`, `verifications`: son de better-auth y por
+ *     PERSONA, no por tenant. `sessions`/`accounts` tienen `user_id`, pero
+ *     ponerles una política sería circular: `getSession()` corre ANTES de que
+ *     exista un `app.owner_id` que fijar — es justamente el query que descubre
+ *     quién es la persona. Se
  *     acceden solo a través de better-auth (`auth.api.*`) o, en los tres puntos
  *     que lo necesitan (`/api/perfil`, `/api/perfil/password`, `/perfil`),
  *     con un `where` que siempre lleva el `userId` de la sesión.
@@ -45,12 +54,23 @@
  *     filas siempre y nadie podría autenticarse contra `/api/public/v1` ni contra
  *     el MCP. A cambio, TODO acceso a `api_keys` lleva el `userId` en el `where`
  *     (crear, listar, revocar, tocar `lastUsedAt`); la única lectura sin `userId`
- *     es la del `keyHash`, y ese hash ES la credencial. El `ownerId` que sale de
- *     ahí es el que se le pasa a `withOwner()` para todo lo demás.
+ *     es la del `keyHash`, y ese hash ES la credencial. La clave es por PERSONA;
+ *     el tenant sale de su membresía (siguiente punto).
+ *   - `memberships`: el mismo argumento circular, aplicado a TODA request.
+ *     `resolveMembership()` (src/lib/organizations.ts) es el query que traduce
+ *     persona -> organización, tanto para la cookie (require-user.ts) como para el
+ *     `Bearer` (api-keys.ts): corre antes de que exista un `app.owner_id`, porque
+ *     su resultado ES el `app.owner_id`. Compensación: todo acceso usa el `prisma`
+ *     global y lleva `userId` u `orgId` en el `where`, sin excepción.
+ *   - `organizations`: la ficha del tenant (nombre, enfoque, facturación), no su
+ *     contenido. Se lee junto con la membresía y la lista la platform admin. Todo
+ *     acceso lleva el `id` de la org en el `where`, salvo el listado del panel de
+ *     plataforma (platform_admin).
  *   - `rate_limits`, `platform_flags`: no son de tenant, son de la plataforma.
  *     No guardan nada de nadie (un contador por IP/email, un flag global).
  *   - `_prisma_migrations`: metadata de Prisma.
- * Toda tabla del PIPELINE con `owner_id`/`user_id` sí tiene política — la lista
+ * Toda tabla del BANCO (`owner_id`, o `user_id` en las dos tablas legadas de X)
+ * sí tiene política — la lista
  * es exactamente `TENANT_MODEL_FIELD` de abajo, y `scripts/qa-tenant-isolation.ts`
  * la verifica contra la DB en cada corrida de `npm run qa` comparando ambos
  * conjuntos: si una tabla nueva se olvida de su política, o si alguien agrega una
@@ -85,7 +105,7 @@ export type WithOwnerOptions = {
  * Todo lo que pase por `tx` —incluido `tx.$queryRaw`— queda acotado al tenant por
  * las políticas de RLS. Es la única forma segura de correr SQL crudo.
  *
- *   const items = await withOwner(userId, (tx) =>
+ *   const items = await withOwner(user.orgId, (tx) =>
  *     tx.$queryRaw`SELECT id FROM liked_items WHERE publish_status = 'published'`
  *   );
  */
@@ -114,8 +134,8 @@ export async function withOwner<T>(
  * Corre `fn` con `app.bypass_rls = 'on'`: ve y escribe en TODOS los tenants.
  *
  * Usos legítimos, y ninguno más:
- *   - sembrar un usuario recién creado (src/lib/seed-tenant.ts), cuando todavía no
- *     hay sesión desde la cual fijar `app.owner_id`;
+ *   - crear y sembrar una organización (src/lib/organizations.ts ->
+ *     createOrganization / seed-tenant.ts), cuando todavía no hay tenant que fijar;
  *   - el panel de plataforma / los scripts de operación (platform_admin, Fase 5);
  *   - el dispatcher de crons, para enumerar tenants elegibles.
  *
@@ -148,8 +168,13 @@ function assertOwnerId(ownerId: string): void {
 // ---------------------------------------------------------------------------
 
 /**
- * Modelo de Prisma -> nombre del campo que guarda al dueño.
+ * Modelo de Prisma -> nombre del campo que guarda al dueño (= id de ORGANIZACIÓN).
  * Si agregas un modelo de tenant al schema, agrégalo AQUÍ y a la migración de RLS.
+ *
+ * `ingestionCursor` / `xAuthToken` son legado de X (se borran en la Fase 3):
+ * conservan la columna `user_id` por no invertir en ellas, pero su valor es el id
+ * de la organización (FK a `organizations`), igual que `owner_id` en el resto.
+ * `organizations` y `memberships` NO están aquí: no llevan RLS (ver cabecera).
  */
 export const TENANT_MODEL_FIELD = {
   likedItem: "ownerId",
@@ -166,8 +191,8 @@ export const TENANT_MODEL_FIELD = {
   jobRun: "ownerId",
   ingestionCursor: "userId",
   xAuthToken: "userId",
-  userQuota: "userId",
-  usageEvent: "userId",
+  userQuota: "ownerId",
+  usageEvent: "ownerId",
 } as const;
 
 export type TenantModel = keyof typeof TENANT_MODEL_FIELD;

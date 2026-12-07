@@ -1,4 +1,6 @@
 import { PublicApiError } from "@/lib/public-api-auth";
+import type { TenantTx } from "@/lib/tenant-db";
+import { seesUnpublishedSignals, signalVisibilityWhere, type SignalViewer } from "@/lib/public-visibility";
 
 // Cursor keyset compuesto `(likedAt, id)`. `likedAt` no es único —es una
 // estimación de cuándo se dio el like y tiene empates—, así que un cursor de un
@@ -100,4 +102,32 @@ export function decodeIdCursor(rawCursor: string): string {
     throw new PublicApiError("invalid_parameter", "El cursor está corrupto.", 400, "cursor");
   }
   return parts[1];
+}
+
+/**
+ * Prisma resuelve `cursor: { id }` leyendo la fila de referencia SIN el `where` de
+ * la consulta (solo RLS la acota al tenant). Con un id de una señal `pending`, un
+ * `member` obtendría una página no vacía si y solo si esa señal existe: un oráculo
+ * pequeño pero real sobre material que para él no existe. Por eso, para quien no
+ * ve pendientes, el cursor tiene que apuntar a una señal VISIBLE; si no, es el
+ * mismo 400 que un cursor corrupto (no se distingue "no existe" de "no es para ti").
+ *
+ * Para `org_admin` no hace nada: ve el banco entero y su comportamiento con
+ * cursores no cambia.
+ *
+ * Corre dentro de la `withOwner` del handler (recibe su `tx`).
+ */
+export async function assertCursorRowVisible(
+  tx: TenantTx,
+  cursorId: string,
+  viewer: SignalViewer,
+): Promise<void> {
+  if (seesUnpublishedSignals(viewer)) return;
+  const row = await tx.likedItem.findFirst({
+    where: { AND: [{ id: cursorId }, signalVisibilityWhere(viewer)] },
+    select: { id: true },
+  });
+  if (!row) {
+    throw new PublicApiError("invalid_parameter", "El cursor está corrupto.", 400, "cursor");
+  }
 }

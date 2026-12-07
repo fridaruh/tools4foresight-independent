@@ -10,7 +10,15 @@ import { useRouter } from "next/navigation";
  * de better-auth (con la cookie legacy de Fase 0 no hay usuario que editar
  * — ahí la nav sigue mostrando el "Salir" plano).
  */
-export function UserMenu({ user }: { user: { name: string; email: string } }) {
+export function UserMenu({
+  user,
+  orgRole,
+  orgName,
+}: {
+  user: { name: string; email: string };
+  orgRole: "org_admin" | "member" | null;
+  orgName: string | null;
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -71,6 +79,11 @@ export function UserMenu({ user }: { user: { name: string; email: string } }) {
           <div className="border-b border-hairline px-3 py-2.5">
             <p className="truncate text-sm font-medium text-ink">{user.name}</p>
             <p className="truncate text-xs text-ink-tertiary">{user.email}</p>
+            {orgName && (
+              <p className="label-mono mt-1.5 truncate text-[10px] text-ink-subtle">
+                {orgName} · {orgRole === "org_admin" ? "admin" : "lector"}
+              </p>
+            )}
           </div>
           <Link
             href="/perfil"

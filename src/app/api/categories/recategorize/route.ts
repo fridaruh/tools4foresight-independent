@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireUserApi } from "@/lib/require-user";
+import { requireOrgAdminApi } from "@/lib/require-user";
 import { withOwner } from "@/lib/tenant-db";
 import { recategorizeAuto } from "@/lib/category-service";
 
@@ -16,9 +16,9 @@ import { recategorizeAuto } from "@/lib/category-service";
  * contra doble click es la confirmación de dos pasos en `CategoryEditor`.
  */
 export async function POST() {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
-  const count = await withOwner(user.userId, (tx) => recategorizeAuto(tx, user.userId));
+  const count = await withOwner(user.orgId, (tx) => recategorizeAuto(tx, user.orgId));
   return NextResponse.json({ ok: true, count });
 }

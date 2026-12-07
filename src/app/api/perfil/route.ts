@@ -2,17 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getSessionUser } from "@/lib/require-user";
-import { withPlatformBypass } from "@/lib/tenant-db";
+import { requireIdentityApi } from "@/lib/require-user";
+import { LastOrgAdminError, deleteUserAccount } from "@/lib/organizations";
 
 // Editar nombre y/o email del usuario de la sesión (pantalla /perfil).
 // Pasa por auth.api (better-auth) y no por prisma directo, para que la
 // sesión y sus hooks se mantengan consistentes.
 export async function PATCH(request: NextRequest) {
-  const user = await getSessionUser();
-  if (!user) {
-    return NextResponse.json({ ok: false, error: "Necesitas una cuenta" }, { status: 401 });
-  }
+  const user = await requireIdentityApi();
+  if (user instanceof NextResponse) return user;
 
   const body = (await request.json()) as { name?: string; email?: string };
   const requestHeaders = await headers();
@@ -53,23 +51,16 @@ export async function PATCH(request: NextRequest) {
 }
 
 /**
- * `DELETE /api/perfil` — borrar la cuenta (PLAN 4.7). El `User` es la raíz de
- * todo el tenant (ver el `@@map("users")` en schema.prisma: cascade sobre
- * sesiones, secretos, cuota, categorías, likes, grafo…), así que borrarlo
- * borra el banco completo.
- *
- * Va por `withPlatformBypass` a propósito: el `DELETE` en `users` cascadea
- * `DELETE`s en cada tabla de tenant, y esos SÍ pasan por sus políticas RLS
- * (una cascada no las salta) — con `app.owner_id` puesto por `withOwner` el
- * primer `DELETE` (en `users`, que no tiene RLS de tenant) pasaría, pero los
- * de las tablas hijas fallarían en silencio. El bypass es LOCAL a esta
- * transacción y solo corre después de verificar que hay sesión.
+ * `DELETE /api/perfil` — borrar la cuenta (PLAN 4.7). El banco es de la
+ * organización, no del `User`, así que borrar el usuario ya no lo cascada:
+ * `deleteUserAccount` (src/lib/organizations.ts) borra la org si la persona es su
+ * único miembro, rechaza con 409 `last_org_admin` si es el último admin y quedan
+ * otros miembros, y en otro caso borra solo el usuario. Corre en una transacción
+ * `withPlatformBypass` (las cascadas hacia tablas de tenant pasan por RLS).
  */
 export async function DELETE(request: NextRequest) {
-  const user = await getSessionUser();
-  if (!user) {
-    return NextResponse.json({ ok: false, error: "Necesitas una cuenta" }, { status: 401 });
-  }
+  const user = await requireIdentityApi();
+  if (user instanceof NextResponse) return user;
 
   const body = (await request.json().catch(() => null)) as { confirm?: string } | null;
   if (body?.confirm !== "BORRAR") {
@@ -79,7 +70,14 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
-  await withPlatformBypass((tx) => tx.user.delete({ where: { id: user.userId } }));
+  try {
+    await deleteUserAccount(user.userId);
+  } catch (error) {
+    if (error instanceof LastOrgAdminError) {
+      return NextResponse.json({ ok: false, error: error.message, code: "last_org_admin" }, { status: 409 });
+    }
+    throw error;
+  }
 
   // El borrado ya tiró la fila de `sessions` por cascade; esto solo limpia la
   // cookie del navegador. Best-effort: si better-auth no encuentra la sesión

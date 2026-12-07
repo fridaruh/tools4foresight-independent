@@ -57,11 +57,11 @@
  * --- LO QUE SÍ SALE Y EN EL ORIGEN NO SALÍA ----------------------------------------
  * - `publishStatus` (`published` | `pending`): en el repo de origen la API pública
  *   servía el acervo de una persona a lectores ajenos, y `publishStatus` era el
- *   mecanismo de scope — exponerlo insinuaba que había material "pending" detrás de
- *   una puerta. Aquí la persona ES la curadora de su propio banco y lo ve completo
- *   (PLAN_MCP §0.2): ya no hay puerta que insinuar. El campo deja de ser un secreto
- *   y pasa a ser un dato útil para su agente — "esto ya lo revisé" vs "esto sigue en
- *   la bandeja" —, y encima es filtrable (`?publishStatus=` en `public-query.ts`).
+ *   mecanismo de scope. Aquí el scope es la organización y la visibilidad depende
+ *   del rol (public-visibility.ts): un `org_admin` ve también las `pending` y para
+ *   él el campo es un dato útil ("publicada" vs "todavía en la bandeja"); un
+ *   `member` solo recibe `published`, así que nunca ve el otro valor. Es filtrable
+ *   (`?publishStatus=` en `public-query.ts`), siempre DENTRO de lo que el rol ve.
  * - `tags` (String[]): etiquetas libres de 3 a 5 palabras que genera el pipeline por
  *   señal. Es contenido curado, del mismo tipo que `category`/`pestel`, y es
  *   justo lo que un agente necesita para filtrar sin leer el texto entero. Sus dos
@@ -420,13 +420,11 @@ export function toThemeSummary(cluster: ThemeSummaryRow): ThemeSummaryDTO {
 /**
  * `memberIds` sale de `lastMemberIds`: la membresía de la ÚLTIMA corrida del grafo.
  *
- * En el origen este campo se cruzaba contra `publishStatus` antes de devolverlo,
- * porque una señal despublicada seguía listada ahí y `/signals/{id}` respondía 404
- * con ella — el contrato se rompía. Aquí no hay tal cruce: el banco entero es
- * visible para su dueño, así que cualquier id de `lastMemberIds` resuelve. Sí puede
- * quedar desfasado (una señal borrada entre corridas), y por eso el parámetro
- * `existingMemberIds` sigue existiendo: el route handler que quiera garantizar que
- * cada id resuelve puede pasar la lista ya verificada.
+ * Puede quedar desfasado: una señal borrada entre corridas, o una que volvió a
+ * `pending` y que un `member` no puede ver (public-visibility.ts). Por eso el route
+ * handler (`/themes/{id}`) pasa `existingMemberIds` ya cruzado contra lo que existe
+ * Y lo que el rol ve: así cada id de la lista resuelve en `/signals/{id}` para
+ * quien la recibe, y un member no se entera de ids pendientes.
  */
 export function toThemeDetail(cluster: ThemeDetailRow, existingMemberIds?: string[]): ThemeDetailDTO {
   return {
@@ -689,8 +687,9 @@ export const GRAPH_NODE_SELECT = {
   cluster: { select: { horizon: true } },
 } satisfies Prisma.LikedItemSelect;
 
-/** Aristas = `semantic_links` del tenant. El job de grafo solo las crea entre señales
- *  publicadas, así que no hace falta volver a filtrarlo aquí ni en el handler. */
+/** Aristas = `semantic_links` del tenant. El handler de `/graph` las acota a pares de
+ *  nodos ya devueltos, y los nodos ya pasaron por la visibilidad del rol
+ *  (public-visibility.ts): no hace falta filtrarlas otra vez. */
 export const GRAPH_EDGE_SELECT = {
   itemAId: true,
   itemBId: true,

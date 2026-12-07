@@ -6,14 +6,14 @@
  * superar el total de señales del banco. No es un error de conteo: es que una
  * señal sobre regulación de IA cuenta a la vez en Legal y en Tecnológico.
  *
- * El origen filtraba con `PUBLISHED_ONLY` (solo señales publicadas). Esa
- * constante no existe aquí (PLAN_MCP §0.2): se cuenta el banco completo, igual
- * que `horizonCounts` (public-horizons.ts) y `getCategoriesOverview`
- * (category-service.ts) ya hacen para sus propios agregados — consistencia
- * entre los tres endpoints de taxonomía/agregados de este grupo.
+ * Se cuenta lo que el ROL puede ver (public-visibility.ts): el banco completo
+ * para un `org_admin`, solo las publicadas para un `member` — igual que
+ * `horizonCounts` (public-horizons.ts) y `/categories`, para que los tres
+ * endpoints de agregados cuadren entre sí y con `/signals`.
  */
 import type { NextRequest } from "next/server";
-import { handleOptions, ok, withPublicApi } from "@/lib/public-api-response";
+import { handleOptions, ok, withPublicApi, type PublicAuthContext } from "@/lib/public-api-response";
+import { withSignalVisibility } from "@/lib/public-visibility";
 import { withOwner } from "@/lib/tenant-db";
 import { PESTEL_DIMENSIONS } from "@/config/pestel";
 import { toPestel } from "@/lib/public-dto";
@@ -23,7 +23,7 @@ export const runtime = "nodejs";
 async function handler(
   request: NextRequest,
   _ctx: unknown,
-  { ownerId }: { ownerId: string; keyId: string },
+  { ownerId, orgRole }: PublicAuthContext,
 ) {
   // `pestel` es un String[] de Postgres: `has` traduce a `= ANY(...)`, así que
   // son seis conteos baratos en la base en vez de traer todas las filas y contar
@@ -34,7 +34,9 @@ async function handler(
   const counts = await withOwner(ownerId, (tx) =>
     Promise.all(
       PESTEL_DIMENSIONS.map((dimension) =>
-        tx.likedItem.count({ where: { ownerId, pestel: { has: dimension.key } } }),
+        tx.likedItem.count({
+          where: withSignalVisibility({ orgRole }, { ownerId, pestel: { has: dimension.key } }),
+        }),
       ),
     ),
   );

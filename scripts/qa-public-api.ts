@@ -20,8 +20,21 @@
  * corren en la misma pasada de `npm run qa`, y aunque hoy sea secuencial, un
  * puerto compartido es un fallo intermitente esperando a que deje de serlo.
  *
- * Limpieza garantizada en el `finally`: se borran los dos usuarios (cascade se
- * lleva su banco entero) y se mata el `next dev` aunque un check reviente a la
+ * MODELO DE TENANT: el tenant es la ORGANIZACIÓN, las claves son por PERSONA. Cada
+ * tenant de prueba es una org creada con `createOrganization` (que siembra cuota y
+ * categorías) con un `org_admin` y personas `member`. Además del aislamiento entre
+ * orgs, este script prueba la regla de ROL (src/lib/public-visibility.ts): un
+ * member solo ve señales `published` — por lista, por id, como vecina, como
+ * miembro de un tema o de un snapshot, como nodo del grafo y en cada conteo —, y
+ * un org_admin ve también las `pending`. Para que esa regla se ejerza de verdad,
+ * cada org tiene una señal "pending rancia": volvió a `pending` DESPUÉS de la
+ * última corrida del grafo y conserva su embedding, su `clusterId`, sus aristas y
+ * su lugar en `lastMemberIds`/`graph_snapshot_members` — justo las puertas de
+ * atrás por las que un filtro aplicado solo en `/signals` la dejaría pasar.
+ *
+ * Limpieza garantizada en el `finally`: se borran las organizaciones (cascade se
+ * lleva su banco entero), las personas (cascade se lleva membresías y claves) y
+ * los buckets de rate limit, y se mata el `next dev` aunque un check reviente a la
  * mitad. La base de desarrollo tiene datos reales de la usuaria y no puede quedar
  * sucia.
  */
@@ -31,8 +44,9 @@ import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
 import { prisma } from "../src/lib/prisma";
 import { withOwner, withPlatformBypass } from "../src/lib/tenant-db";
-import { seedTenant } from "../src/lib/seed-tenant";
+import { createOrganization, type OrgRole } from "../src/lib/organizations";
 import { createApiKey, revokeApiKey } from "../src/lib/api-keys";
+import { publicRateLimitBuckets } from "../src/lib/public-rate-limit";
 
 const PORT = 3126;
 const BASE_URL = `http://localhost:${PORT}`;
@@ -165,6 +179,16 @@ type TenantSpec = {
   /** Categoría que el modelo "propuso" y no está en el catálogo (sale con
    *  `inCatalog: false` en `/categories`). */
   proposedCategory: string | null;
+  /**
+   * Índices de señales `pending` "rancias": estaban publicadas en la última corrida
+   * del grafo y volvieron a `pending` después. Conservan `embeddedAt`, `clusterId`
+   * (si están en `aliveThemes[].members`), aristas (`links`), `lastMemberIds` y
+   * `snapshotMembers`. Un `member` no debe verlas por NINGUNA de esas vías.
+   */
+  stalePending: number[];
+  /** Categoría fuera de catálogo que SOLO lleva la primera pending rancia: un
+   *  member no debe descubrirla por `/categories` (ni contarla). */
+  pendingOnlyCategory: string | null;
 };
 
 const SPEC_A: TenantSpec = {
@@ -177,7 +201,7 @@ const SPEC_A: TenantSpec = {
     ["legal", [4, 5]],
   ],
   aliveThemes: [
-    { horizon: "H1", vitality: 5.5, members: [0, 1, 2] },
+    { horizon: "H1", vitality: 5.5, members: [0, 1, 2, 5] },
     { horizon: "H2", vitality: 3.25, members: [3] },
   ],
   deadTheme: { horizon: "H1", vitality: 0.5, lastMembers: [5, 6] },
@@ -186,11 +210,14 @@ const SPEC_A: TenantSpec = {
     [0, 2],
     [1, 2],
     [3, 4],
+    [0, 5],
   ],
   snapshots: 2,
-  snapshotMembers: [0, 1, 2, 3],
+  snapshotMembers: [0, 1, 2, 3, 5],
   extraCategories: ["QA extra A"],
   proposedCategory: "Categoría propuesta A",
+  stalePending: [5],
+  pendingOnlyCategory: "Categoría solo pendiente A",
 };
 
 const SPEC_B: TenantSpec = {
@@ -202,20 +229,43 @@ const SPEC_B: TenantSpec = {
     ["economic", [0, 1, 2]],
     ["social", [3]],
   ],
-  aliveThemes: [{ horizon: "H1", vitality: 9.75, members: [0, 1] }],
+  aliveThemes: [{ horizon: "H1", vitality: 9.75, members: [0, 1, 2] }],
   deadTheme: { horizon: "H3", vitality: 0.25, lastMembers: [2] },
-  links: [[0, 1]],
+  links: [
+    [0, 1],
+    [1, 2],
+  ],
   snapshots: 1,
-  snapshotMembers: [0, 1],
+  snapshotMembers: [0, 1, 2],
   extraCategories: [],
   proposedCategory: null,
+  stalePending: [2],
+  pendingOnlyCategory: null,
 };
+
+/** Lo que una persona con `role` debe ver de la señal `i`: todo el admin, solo publicadas el member. */
+function visibleIndex(spec: TenantSpec, role: OrgRole, i: number): boolean {
+  return role === "org_admin" || i < spec.published;
+}
+
+/** Señales con embedding: las publicadas y las pending rancias (que lo conservan). */
+function embeddedIndex(spec: TenantSpec, i: number): boolean {
+  return i < spec.published || spec.stalePending.includes(i);
+}
+
+/** Una persona con su clave. */
+type Person = { userId: string; apiKey: string; role: OrgRole };
 
 type Tenant = {
   spec: TenantSpec;
+  /** La organización: el tenant (`owner_id` de todo el banco). */
+  orgId: string;
+  /** El `org_admin` (el que crea la org). */
   userId: string;
-  /** La clave que usa todo el script. */
+  /** La clave del org_admin, la que usan los checks heredados (banco completo). */
   apiKey: string;
+  /** Personas `member` de la org (A tiene dos, B una). */
+  members: Person[];
   /** Una segunda clave, solo para revocarla y comprobar el 401 (check 4). Se
    *  separa de la principal para no dejar al resto del script sin credencial. */
   revocable: { id: string; plaintext: string };
@@ -261,19 +311,22 @@ function likedAtFor(spec: TenantSpec, index: number): Date {
   return new Date(BASE_DATE.getTime() - effective * 24 * 60 * 60 * 1000);
 }
 
-async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant> {
+async function seedTenantData(spec: TenantSpec, orgId: string, adminUserId: string): Promise<Tenant> {
   const marker = `QA-PUBLIC-${spec.label}`;
-  const catalog = await withOwner(userId, (tx) =>
+  // `ownerId` = la organización. Se llama así para que cada `create` de abajo se
+  // lea igual que el código de producción (`owner_id` = id de la org).
+  const ownerId = orgId;
+  const catalog = await withOwner(ownerId, (tx) =>
     tx.category.findMany({ orderBy: { position: "asc" }, select: { name: true } }),
   );
   const catalogName = catalog[spec.label === "A" ? 0 : 1]?.name ?? "Otros";
 
-  return withOwner(userId, async (tx) => {
+  return withOwner(ownerId, async (tx) => {
     // Categorías extra: hacen que `/categories` y `meta.counts.categories` den un
     // número distinto para A y para B (el catálogo base es idéntico en los dos).
     for (const [i, name] of spec.extraCategories.entries()) {
       await tx.category.create({
-        data: { ownerId: userId, name, description: `${marker} extra`, position: CATALOG_SIZE + i },
+        data: { ownerId, name, description: `${marker} extra`, position: CATALOG_SIZE + i },
       });
     }
 
@@ -282,7 +335,7 @@ async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant>
     for (const [i, theme] of spec.aliveThemes.entries()) {
       const macro = await tx.macroCluster.create({
         data: {
-          ownerId: userId,
+          ownerId,
           name: `${marker} macro ${i}`,
           summary: `${marker} resumen de macro ${i}`,
           horizon: theme.horizon,
@@ -296,7 +349,7 @@ async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant>
     for (const [i, theme] of spec.aliveThemes.entries()) {
       const cluster = await tx.semanticCluster.create({
         data: {
-          ownerId: userId,
+          ownerId,
           name: `${marker} tema vivo ${i}`,
           summary: `${marker} resumen del tema vivo ${i}`,
           membersHash: `${marker}-alive-${i}`,
@@ -315,7 +368,7 @@ async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant>
 
     const dead = await tx.semanticCluster.create({
       data: {
-        ownerId: userId,
+        ownerId,
         name: `${marker} tema fósil`,
         summary: `${marker} resumen del tema fósil`,
         membersHash: `${marker}-dead`,
@@ -343,11 +396,18 @@ async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant>
     const signalIds: string[] = [];
     for (let i = 0; i < spec.signals; i += 1) {
       const published = i < spec.published;
+      const stale = spec.stalePending.includes(i);
       const category =
-        i === spec.published - 1 && spec.proposedCategory ? spec.proposedCategory : published ? catalogName : null;
+        i === spec.published - 1 && spec.proposedCategory
+          ? spec.proposedCategory
+          : published
+            ? catalogName
+            : stale && i === spec.stalePending[0] && spec.pendingOnlyCategory
+              ? spec.pendingOnlyCategory
+              : null;
       const row = await tx.likedItem.create({
         data: {
-          ownerId: userId,
+          ownerId,
           tweetId: `${marker}:${i}:${randomUUID()}`,
           authorHandle: `qa_public_${spec.label.toLowerCase()}`,
           authorName: `${marker} autor`,
@@ -361,9 +421,9 @@ async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant>
           whyMatters: `${marker} por qué importa ${i}`,
           publishStatus: published ? "published" : "pending",
           publishedAt: published ? BASE_DATE : null,
-          // Solo las publicadas se embeben (jobs/embed.ts): es lo que hace que
-          // `/graph` cuente exactamente `published` nodos.
-          embeddedAt: published ? BASE_DATE : null,
+          // Solo las publicadas se embeben (jobs/embed.ts); la pending rancia
+          // conserva el embedding de cuando estaba publicada.
+          embeddedAt: embeddedIndex(spec, i) ? BASE_DATE : null,
           clusterId: memberOf.get(i) ?? null,
           vitality: 1 - i / 100,
         },
@@ -391,7 +451,7 @@ async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant>
     for (const [a, b] of spec.links) {
       const [itemAId, itemBId] = [signalIds[a] as string, signalIds[b] as string].sort();
       await tx.semanticLink.create({
-        data: { ownerId: userId, itemAId, itemBId, score: 0.7 + a / 100 },
+        data: { ownerId, itemAId, itemBId, score: 0.7 + a / 100 },
       });
     }
 
@@ -399,7 +459,7 @@ async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant>
     for (let i = 0; i < spec.snapshots; i += 1) {
       const snapshot = await tx.graphSnapshot.create({
         data: {
-          ownerId: userId,
+          ownerId,
           takenAt: new Date(BASE_DATE.getTime() + i * 60 * 60 * 1000),
           trigger: "manual",
           nodes: spec.published,
@@ -418,7 +478,7 @@ async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant>
       for (const [j, clusterId] of themesInSnapshot.entries()) {
         await tx.graphSnapshotCluster.create({
           data: {
-            ownerId: userId,
+            ownerId,
             snapshotId: snapshot.id,
             clusterId,
             name: `${marker} tema vivo ${j}`,
@@ -433,7 +493,7 @@ async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant>
       if (i === 0) {
         await tx.graphSnapshotMember.createMany({
           data: spec.snapshotMembers.map((index) => ({
-            ownerId: userId,
+            ownerId,
             snapshotId: snapshot.id,
             itemId: signalIds[index] as string,
             clusterId: memberOf.get(index) ?? null,
@@ -445,8 +505,10 @@ async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant>
 
     return {
       spec,
-      userId,
+      orgId,
+      userId: adminUserId,
       apiKey: "",
+      members: [],
       revocable: { id: "", plaintext: "" },
       signalIds,
       publishedIds: signalIds.slice(0, spec.published),
@@ -456,7 +518,8 @@ async function seedTenantData(spec: TenantSpec, userId: string): Promise<Tenant>
       macroIds,
       snapshotIds,
       marker,
-      forbidden: [userId, marker, ...signalIds, ...aliveThemeIds, dead.id, ...macroIds, ...snapshotIds],
+      // Los userId de las personas se agregan en `main` cuando existen.
+      forbidden: [orgId, adminUserId, marker, ...signalIds, ...aliveThemeIds, dead.id, ...macroIds, ...snapshotIds],
     };
   });
 }
@@ -530,10 +593,14 @@ function allSeventeenPaths(t: Tenant): Array<{ name: string; path: string }> {
  * fuga por un campo que nadie previó (un `summary` con el nombre del tema de otro,
  * un id anidado tres niveles adentro) no se ve mirando solo `data[].id`.
  */
-async function checkIsolationAndOwnerId(self: Tenant, other: Tenant): Promise<void> {
-  const L = self.spec.label;
+async function checkIsolationAndOwnerId(
+  self: Tenant,
+  other: Tenant,
+  who: { key: string; label: string } = { key: self.apiKey, label: "admin" },
+): Promise<void> {
+  const L = `${self.spec.label}/${who.label}`;
   for (const { name, path } of allSeventeenPaths(self)) {
-    const res = await api(path, self.apiKey);
+    const res = await api(path, who.key);
     if (res.status !== 200) {
       check(`[${L}] ${name} responde 200 con su propia clave`, false, `status=${res.status} body=${res.text.slice(0, 200)}`);
       continue;
@@ -552,10 +619,12 @@ async function checkIsolationAndOwnerId(self: Tenant, other: Tenant): Promise<vo
       !keys.has("ownerId") && !keys.has("owner_id"),
       "public-dto.ts §lista negra: ownerId es el campo prohibido nº1",
     );
+    // El tenant es la org (`ownerId` = orgId); las personas tampoco salen nunca.
+    const identities = [self.orgId, other.orgId, self.userId, other.userId, ...self.members.map((m) => m.userId)];
     check(
-      `[${L}] ${name} no contiene el id de NINGÚN tenant en el cuerpo`,
-      !res.text.includes(self.userId) && !res.text.includes(other.userId),
-      "el valor del ownerId apareció en la respuesta aunque la clave no",
+      `[${L}] ${name} no contiene el id de NINGÚN tenant ni de ninguna persona en el cuerpo`,
+      identities.every((id) => !res.text.includes(id)),
+      "el valor del ownerId (orgId) o un userId apareció en la respuesta aunque la clave no",
     );
   }
 }
@@ -617,11 +686,15 @@ async function checkListIdentity(t: Tenant): Promise<void> {
  * (p.ej. un handler que filtra por `ownerId` a mano en un sentido y confía solo en
  * RLS en el otro) es un fallo real y se escapa probando una sola.
  */
-async function checkCrossTenantDetail(self: Tenant, other: Tenant): Promise<void> {
-  const L = self.spec.label;
+async function checkCrossTenantDetail(
+  self: Tenant,
+  other: Tenant,
+  who: { key: string; label: string } = { key: self.apiKey, label: "admin" },
+): Promise<void> {
+  const L = `${self.spec.label}/${who.label}`;
   const O = other.spec.label;
   for (const { name, path } of detailPaths(other)) {
-    const res = await api(path, self.apiKey);
+    const res = await api(path, who.key);
     check(
       `[${L}->${O}] ${name} con un id de ${O} responde 404`,
       res.status === 404,
@@ -637,7 +710,7 @@ async function checkCrossTenantDetail(self: Tenant, other: Tenant): Promise<void
   // cerrado y compartido), así que aquí el equivalente al 404 cruzado es que los
   // NÚMEROS del horizonte sean los propios — se verifica en el check 2 — y que una
   // clave fuera del conjunto sea 400, no 404: no es un recurso que falte.
-  const bad = await api("/horizons/H9", self.apiKey);
+  const bad = await api("/horizons/H9", who.key);
   check(
     `[${L}] /horizons/{key} con una clave desconocida responde 400 (conjunto cerrado)`,
     bad.status === 400,
@@ -653,21 +726,27 @@ async function checkCrossTenantDetail(self: Tenant, other: Tenant): Promise<void
  * inflado. Por eso A y B están sembrados con cantidades distintas y conocidas, y se
  * exige el número EXACTO, no ">= 0".
  */
-async function checkAggregates(t: Tenant): Promise<void> {
+async function checkAggregates(t: Tenant, who: Person): Promise<void> {
   const s = t.spec;
-  const L = s.label;
+  const role = who.role;
+  const L = `${s.label}/${role}`;
+  const key = who.apiKey;
+  const visible = (i: number) => visibleIndex(s, role, i);
+  const allIndexes = Array.from({ length: s.signals }, (_, i) => i);
 
+  // Para un member el banco SON las publicadas: `signals === publishedSignals`, y
+  // las aristas cuentan solo si sus dos extremos son visibles.
   const expectedMeta = {
-    signals: s.signals,
+    signals: allIndexes.filter(visible).length,
     publishedSignals: s.published,
     themesAlive: s.aliveThemes.length,
     themesDead: 1,
     macroThemes: s.aliveThemes.length,
-    links: s.links.length,
+    links: s.links.filter(([a, b]) => visible(a) && visible(b)).length,
     categories: CATALOG_SIZE + s.extraCategories.length,
     snapshots: s.snapshots,
   };
-  const meta = await api("/meta", t.apiKey);
+  const meta = await api("/meta", key);
   const counts = at(meta.json, "data", "counts");
   for (const [key, expected] of Object.entries(expectedMeta)) {
     check(
@@ -679,8 +758,8 @@ async function checkAggregates(t: Tenant): Promise<void> {
 
   // PESTEL: A tiene 4 señales sociales y B tiene 1. Si /pestel de A dijera 5, la
   // suma estaría cruzando bancos aunque ningún id se haya asomado.
-  const expectedPestel = new Map<string, number>(s.pestel.map(([dim, ids]) => [dim, ids.length]));
-  const pestel = await api("/pestel", t.apiKey);
+  const expectedPestel = new Map<string, number>(s.pestel.map(([dim, ids]) => [dim, ids.filter(visible).length]));
+  const pestel = await api("/pestel", key);
   const pestelRows = asArray(at(pestel.json, "data"));
   check(`[${L}] /pestel devuelve las 6 dimensiones`, pestelRows.length === 6, `devolvió ${pestelRows.length}`);
   for (const row of pestelRows) {
@@ -694,7 +773,7 @@ async function checkAggregates(t: Tenant): Promise<void> {
   }
 
   // Categorías: el catálogo de cada quien más las que el modelo propuso.
-  const categories = await api("/categories", t.apiKey);
+  const categories = await api("/categories", key);
   const catRows = asArray(at(categories.json, "data"));
   const enCatalogo = catRows.filter((r) => at(r, "inCatalog") === true).length;
   const fueraDeCatalogo = catRows.length - enCatalogo;
@@ -703,14 +782,24 @@ async function checkAggregates(t: Tenant): Promise<void> {
     enCatalogo === CATALOG_SIZE + s.extraCategories.length,
     `devolvió ${enCatalogo}`,
   );
+  // La categoría que solo lleva una pending rancia existe para el admin y NO para
+  // un member: ni como fila `inCatalog: false` ni en la suma.
+  const seesPendingOnly = Boolean(s.pendingOnlyCategory) && role === "org_admin";
+  const expectedFuera = (s.proposedCategory ? 1 : 0) + (seesPendingOnly ? 1 : 0);
   check(
-    `[${L}] /categories marca ${s.proposedCategory ? 1 : 0} categoría(s) fuera de catálogo`,
-    fueraDeCatalogo === (s.proposedCategory ? 1 : 0),
+    `[${L}] /categories marca ${expectedFuera} categoría(s) fuera de catálogo`,
+    fueraDeCatalogo === expectedFuera,
     `devolvió ${fueraDeCatalogo}`,
   );
+  if (s.pendingOnlyCategory) {
+    check(
+      `[${L}] /categories ${seesPendingOnly ? "SÍ" : "NO"} muestra la categoría que solo existe en una pending`,
+      categories.text.includes(s.pendingOnlyCategory) === seesPendingOnly,
+    );
+  }
   const catTotal = catRows.reduce<number>((sum, r) => sum + Number(at(r, "signalCount") ?? 0), 0);
   // Las señales sin categoría (las pending que no la recibieron) no suman.
-  const expectedCatTotal = s.published;
+  const expectedCatTotal = s.published + (seesPendingOnly ? 1 : 0);
   check(
     `[${L}] /categories suma ${expectedCatTotal} señales categorizadas`,
     catTotal === expectedCatTotal,
@@ -718,13 +807,13 @@ async function checkAggregates(t: Tenant): Promise<void> {
   );
 
   // Horizontes: temas VIVOS y señales que les apuntan, por horizonte.
-  const horizons = await api("/horizons", t.apiKey);
+  const horizons = await api("/horizons", key);
   const horizonRows = asArray(at(horizons.json, "data"));
   check(`[${L}] /horizons devuelve los tres horizontes`, horizonRows.length === 3, `devolvió ${horizonRows.length}`);
   for (const key of ["H1", "H2", "H3"]) {
     const themes = s.aliveThemes.filter((th) => th.horizon === key);
     const expectedThemes = themes.length;
-    const expectedSignals = themes.reduce((sum, th) => sum + th.members.length, 0);
+    const expectedSignals = themes.reduce((sum, th) => sum + th.members.filter(visible).length, 0);
     const expectedVitality = themes.reduce((sum, th) => sum + th.vitality, 0);
     const row = horizonRows.find((r) => at(r, "key") === key);
     check(
@@ -741,7 +830,7 @@ async function checkAggregates(t: Tenant): Promise<void> {
 
   // El detalle de un horizonte tiene que contar IGUAL que el panorama (si divergen,
   // un agente que los cruce ve números que no cuadran y desconfía de los dos).
-  const h1 = await api("/horizons/H1", t.apiKey);
+  const h1 = await api("/horizons/H1", key);
   const h1Row = horizonRows.find((r) => at(r, "key") === "H1");
   check(
     `[${L}] /horizons/H1 cuenta lo mismo que /horizons`,
@@ -750,15 +839,18 @@ async function checkAggregates(t: Tenant): Promise<void> {
     `detalle ${at(h1.json, "data", "themeCount")}/${at(h1.json, "data", "signalCount")} vs panorama ${at(h1Row, "themeCount")}/${at(h1Row, "signalCount")}`,
   );
 
-  // Grafo: nodos = señales embebidas (solo las publicadas), aristas = sus enlaces.
-  const graph = await api("/graph", t.apiKey);
+  // Grafo: nodos = señales embebidas VISIBLES (la pending rancia conserva su
+  // embedding: el admin la ve como nodo, el member no), aristas = enlaces entre nodos.
+  const expectedNodes = allIndexes.filter((i) => embeddedIndex(s, i) && visible(i));
+  const expectedEdges = s.links.filter(([a, b]) => expectedNodes.includes(a) && expectedNodes.includes(b)).length;
+  const graph = await api("/graph", key);
   const stats = at(graph.json, "data", "stats");
-  check(`[${L}] /graph stats.nodes == ${s.published}`, at(stats, "nodes") === s.published, `devolvió ${at(stats, "nodes")}`);
   check(
-    `[${L}] /graph stats.edges == ${s.links.length}`,
-    at(stats, "edges") === s.links.length,
-    `devolvió ${at(stats, "edges")}`,
+    `[${L}] /graph stats.nodes == ${expectedNodes.length}`,
+    at(stats, "nodes") === expectedNodes.length,
+    `devolvió ${at(stats, "nodes")}`,
   );
+  check(`[${L}] /graph stats.edges == ${expectedEdges}`, at(stats, "edges") === expectedEdges, `devolvió ${at(stats, "edges")}`);
   check(
     `[${L}] /graph stats.themesAlive == ${s.aliveThemes.length}`,
     at(stats, "themesAlive") === s.aliveThemes.length,
@@ -769,9 +861,9 @@ async function checkAggregates(t: Tenant): Promise<void> {
     .map((n) => at(n, "id"))
     .filter((v): v is string => typeof v === "string");
   check(
-    `[${L}] /graph solo tiene nodos de ${L}`,
-    sameSet(nodeIds, t.publishedIds),
-    `devolvió ${nodeIds.length} nodos`,
+    `[${L}] /graph tiene exactamente los nodos que este rol ve`,
+    sameSet(nodeIds, expectedNodes.map((i) => t.signalIds[i] as string)),
+    `devolvió ${nodeIds.length} nodos, esperaba ${expectedNodes.length}`,
   );
 }
 
@@ -849,11 +941,11 @@ async function checkProxyPassthrough(t: Tenant): Promise<void> {
 }
 
 /**
- * Check 6 — se ve el banco completo.
+ * Check 6 — el org_admin ve el banco completo.
  *
- * PLAN_MCP §0.2: se eliminó `PUBLISHED_ONLY`, la persona ES la curadora de su banco
- * y lo ve entero. Sin filtro salen publicadas Y pendientes; `publishStatus` pasó de
- * ser un scope secreto a un filtro que el usuario pide.
+ * Se eliminó `PUBLISHED_ONLY`: un `org_admin` ve el banco entero de su
+ * organización. Sin filtro salen publicadas Y pendientes; `publishStatus` es un
+ * filtro que se pide. (Lo que ve un `member` lo prueba el check 8.)
  */
 async function checkPublishStatusVisibility(t: Tenant): Promise<void> {
   const L = t.spec.label;
@@ -950,24 +1042,343 @@ async function checkPagination(t: Tenant): Promise<void> {
   );
 }
 
+// ============================ Checks de rol (org_admin / member) ====================
+
+/** Cursor de `/signals` armado a mano (mismo formato que public-cursor.ts), para
+ *  forjar uno que apunte a una señal pendiente. */
+function forgeCursor(id: string): string {
+  return Buffer.from(`v1|${BASE_DATE.toISOString()}|${id}`, "utf8").toString("base64url");
+}
+
+/**
+ * Check 8 — visibilidad por rol, vía por vía.
+ *
+ * Corre para el org_admin Y para el member con expectativas derivadas del spec
+ * (`visibleIndex`): el admin ve también las pendientes, el member solo las
+ * publicadas. Correrlo para los dos importa: un filtro que se aplicara también al
+ * admin (o a nadie) fallaría en uno de los dos lados.
+ *
+ * Cada vía es una puerta distinta por la que una pending rancia podría colarse:
+ * la ficha por id, la lista de vecinos de una publicada, el `memberIds` y las
+ * señales de un tema vivo (`clusterId`) y de un fósil (`lastMemberIds`), los
+ * miembros de un snapshot, el cursor.
+ */
+async function checkRoleDetails(t: Tenant, who: Person): Promise<void> {
+  const s = t.spec;
+  const role = who.role;
+  const L = `${s.label}/${role}`;
+  const key = who.apiKey;
+  const visible = (i: number) => visibleIndex(s, role, i);
+  const idsFor = (indexes: number[]) => indexes.filter(visible).map((i) => t.signalIds[i] as string);
+
+  // /signals/{id}: 200 si la ve, 404 si no (el mismo 404 que un id ajeno, nunca 403).
+  for (let i = 0; i < s.signals; i += 1) {
+    const res = await api(`/signals/${t.signalIds[i]}`, key);
+    const expected = visible(i) ? 200 : 404;
+    const kind = i < s.published ? "publicada" : s.stalePending.includes(i) ? "pending rancia" : "pending";
+    check(`[${L}] /signals/{${kind} #${i}} -> ${expected}`, res.status === expected, `status=${res.status}`);
+  }
+
+  // /signals/{pending}/neighbors: misma regla que la ficha.
+  for (const i of s.stalePending) {
+    const res = await api(`/signals/${t.signalIds[i]}/neighbors`, key);
+    const expected = visible(i) ? 200 : 404;
+    check(`[${L}] /signals/{pending rancia #${i}}/neighbors -> ${expected}`, res.status === expected, `status=${res.status}`);
+  }
+
+  // Vecinos de la señal 0 (publicada) y su `neighborCount`: el otro extremo de cada
+  // arista tiene que ser visible. La pending rancia tiene arista con la 0 en A.
+  const neighborIndexes = s.links.flatMap(([a, b]) => (a === 0 ? [b] : b === 0 ? [a] : []));
+  const expectedNeighbors = idsFor(neighborIndexes);
+  const neighbors = await api(`/signals/${t.signalIds[0]}/neighbors?limit=50`, key);
+  const neighborIds = asArray(at(neighbors.json, "data"))
+    .map((row) => at(row, "signal", "id"))
+    .filter((v): v is string => typeof v === "string");
+  check(
+    `[${L}] /signals/{0}/neighbors devuelve exactamente los vecinos visibles (${expectedNeighbors.length})`,
+    sameSet(neighborIds, expectedNeighbors),
+    `devolvió ${neighborIds.length}`,
+  );
+  const detail0 = await api(`/signals/${t.signalIds[0]}`, key);
+  check(
+    `[${L}] /signals/{0}.neighborCount == ${expectedNeighbors.length} (cuadra con la lista)`,
+    at(detail0.json, "data", "neighborCount") === expectedNeighbors.length,
+    `devolvió ${at(detail0.json, "data", "neighborCount")}`,
+  );
+
+  // Tema vivo: `memberIds` (de lastMemberIds) y `/signals` (de clusterId).
+  const alive = s.aliveThemes[0];
+  if (alive) {
+    const expectedMembers = idsFor(alive.members);
+    const theme = await api(`/themes/${t.aliveThemeIds[0]}`, key);
+    const memberIds = asArray(at(theme.json, "data", "memberIds")).filter((v): v is string => typeof v === "string");
+    check(
+      `[${L}] /themes/{vivo}.memberIds == las ${expectedMembers.length} visibles`,
+      sameSet(memberIds, expectedMembers),
+      `devolvió ${memberIds.length}`,
+    );
+    const themeSignals = await api(`/themes/${t.aliveThemeIds[0]}/signals?limit=100`, key);
+    check(
+      `[${L}] /themes/{vivo}/signals == las ${expectedMembers.length} visibles (clusterId)`,
+      sameSet(idsOf(themeSignals), expectedMembers) && at(themeSignals.json, "meta", "total") === expectedMembers.length,
+      `devolvió ${idsOf(themeSignals).length} (total ${at(themeSignals.json, "meta", "total")})`,
+    );
+  }
+
+  // Fósil: `lastMemberIds` en A son dos pendientes -> vacío para el member.
+  const expectedFossil = idsFor(s.deadTheme.lastMembers);
+  const fossil = await api(`/themes/${t.deadThemeId}/signals?limit=100`, key);
+  check(
+    `[${L}] /themes/{fósil}/signals == las ${expectedFossil.length} visibles de lastMemberIds`,
+    sameSet(idsOf(fossil), expectedFossil),
+    `devolvió ${idsOf(fossil).length}`,
+  );
+  const fossilDetail = await api(`/themes/${t.deadThemeId}`, key);
+  const fossilMemberIds = asArray(at(fossilDetail.json, "data", "memberIds")).filter(
+    (v): v is string => typeof v === "string",
+  );
+  check(
+    `[${L}] /themes/{fósil}.memberIds == las ${expectedFossil.length} visibles`,
+    sameSet(fossilMemberIds, expectedFossil),
+    `devolvió ${fossilMemberIds.length}`,
+  );
+
+  // Miembros del primer snapshot.
+  const expectedSnapMembers = idsFor(s.snapshotMembers);
+  const snap = await api(`/snapshots/${t.snapshotIds[0]}?includeMembers=true`, key);
+  const snapMemberIds = asArray(at(snap.json, "data", "members"))
+    .map((row) => at(row, "signalId"))
+    .filter((v): v is string => typeof v === "string");
+  check(
+    `[${L}] /snapshots/{id}?includeMembers == los ${expectedSnapMembers.length} miembros visibles`,
+    sameSet(snapMemberIds, expectedSnapMembers),
+    `devolvió ${snapMemberIds.length}`,
+  );
+
+  // Cursor forjado hacia una pending rancia: 400 para el member (no debe servir de
+  // oráculo de existencia), 200 para el admin (su comportamiento no cambia).
+  const stale = s.stalePending[0];
+  if (stale !== undefined) {
+    const forged = forgeCursor(t.signalIds[stale] as string);
+    const expected = role === "org_admin" ? 200 : 400;
+    const viaSignals = await api(`/signals?limit=2&cursor=${encodeURIComponent(forged)}`, key);
+    check(`[${L}] /signals con cursor hacia una pending -> ${expected}`, viaSignals.status === expected, `status=${viaSignals.status}`);
+    const viaTheme = await api(`/themes/${t.aliveThemeIds[0]}/signals?limit=2&cursor=${encodeURIComponent(forged)}`, key);
+    check(
+      `[${L}] /themes/{id}/signals con cursor hacia una pending -> ${expected}`,
+      viaTheme.status === expected,
+      `status=${viaTheme.status}`,
+    );
+  }
+
+  if (role !== "member") return;
+
+  // ---- Solo member: la lista, el filtro explícito, la paginación y el barrido.
+
+  const list = await api("/signals?limit=100", key);
+  check(
+    `[${L}] /signals devuelve exactamente las ${t.publishedIds.length} publicadas`,
+    sameSet(idsOf(list), t.publishedIds) && at(list.json, "meta", "total") === t.publishedIds.length,
+    `devolvió ${idsOf(list).length} (total ${at(list.json, "meta", "total")})`,
+  );
+  const estados = new Set(asArray(at(list.json, "data")).map((row) => at(row, "publishStatus")));
+  check(`[${L}] /signals solo trae publishStatus=published`, estados.size === 1 && estados.has("published"), [...estados].join(", "));
+
+  const pedidas = await api("/signals?limit=100&publishStatus=pending", key);
+  check(
+    `[${L}] /signals?publishStatus=pending -> 200 y lista vacía (el filtro no salta el permiso)`,
+    pedidas.status === 200 && idsOf(pedidas).length === 0 && at(pedidas.json, "meta", "total") === 0,
+    `status=${pedidas.status} devolvió ${idsOf(pedidas).length}`,
+  );
+
+  // Paginación del member: recorre exactamente las publicadas, sin repetir.
+  const recogidos: string[] = [];
+  let cursor: string | null = null;
+  for (let paginas = 0; paginas < 20; paginas += 1) {
+    const query: string = `/signals?limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+    const page: ApiResponse = await api(query, key);
+    if (page.status !== 200) break;
+    recogidos.push(...idsOf(page));
+    const next = at(page.json, "meta", "nextCursor");
+    cursor = typeof next === "string" ? next : null;
+    if (!cursor) break;
+  }
+  check(
+    `[${L}] paginación del member: recorre exactamente las publicadas sin repetir`,
+    recogidos.length === t.publishedIds.length && sameSet(recogidos, t.publishedIds),
+    `recogió ${recogidos.length} de ${t.publishedIds.length}`,
+  );
+
+  // Barrido crudo: ningún id pendiente aparece en NINGUNA de las 17 respuestas.
+  for (const { name, path } of allSeventeenPaths(t)) {
+    const res = await api(path, key);
+    const leaked = t.pendingIds.filter((id) => res.text.includes(id));
+    check(
+      `[${L}] ${name} no contiene ningún id de señal pendiente`,
+      res.status === 200 && leaked.length === 0,
+      res.status !== 200 ? `status=${res.status}` : `fugas: ${leaked.slice(0, 3).join(", ")}`,
+    );
+  }
+}
+
+/**
+ * Check 9 — dos personas de la misma org ven el MISMO banco.
+ *
+ * El tenant es la org, no la persona: dos members de A tienen que recibir
+ * exactamente lo mismo (si no, algo se está resolviendo por `userId` en vez de
+ * por `orgId`). Y lo que ve un member tiene que ser exactamente el subconjunto
+ * publicado de lo que ve el org_admin — mismo banco, otro rol.
+ */
+async function checkSameBank(t: Tenant): Promise<void> {
+  const L = t.spec.label;
+  const [m1, m2] = t.members;
+  if (!m1) return;
+
+  if (m2) {
+    for (const path of ["/signals?limit=100", "/themes?limit=100", "/snapshots?limit=100", "/macro-themes"]) {
+      const [a, b] = [await api(path, m1.apiKey), await api(path, m2.apiKey)];
+      check(
+        `[${L}] member 1 y member 2 ven los mismos ids en ${path}`,
+        a.status === 200 && sameSet(idsOf(a), idsOf(b)) && idsOf(a).length > 0,
+        `${idsOf(a).length} vs ${idsOf(b).length}`,
+      );
+    }
+    for (const path of ["/meta", "/pestel", "/categories", "/horizons"]) {
+      const [a, b] = [await api(path, m1.apiKey), await api(path, m2.apiKey)];
+      const strip = (r: ApiResponse) => JSON.stringify(at(r.json, "data"), (k, v) => (k === "generatedAt" ? undefined : v));
+      check(`[${L}] member 1 y member 2 reciben el mismo ${path}`, a.status === 200 && strip(a) === strip(b));
+    }
+    const [g1, g2] = [await api("/graph", m1.apiKey), await api("/graph", m2.apiKey)];
+    const nodes = (r: ApiResponse) =>
+      asArray(at(r.json, "data", "nodes"))
+        .map((n) => at(n, "id"))
+        .filter((v): v is string => typeof v === "string");
+    check(`[${L}] member 1 y member 2 ven los mismos nodos en /graph`, sameSet(nodes(g1), nodes(g2)) && nodes(g1).length > 0);
+  }
+
+  const adminPublished = await api("/signals?limit=100&publishStatus=published", t.apiKey);
+  const member = await api("/signals?limit=100", m1.apiKey);
+  check(
+    `[${L}] lo que ve el member == lo publicado que ve el org_admin`,
+    sameSet(idsOf(adminPublished), idsOf(member)) && idsOf(member).length === t.publishedIds.length,
+    `admin(published) ${idsOf(adminPublished).length} vs member ${idsOf(member).length}`,
+  );
+  for (const path of ["/themes?limit=100", "/snapshots?limit=100", "/macro-themes"]) {
+    const [a, b] = [await api(path, t.apiKey), await api(path, m1.apiKey)];
+    check(`[${L}] org_admin y member ven los mismos ids en ${path} (no son señales)`, sameSet(idsOf(a), idsOf(b)));
+  }
+}
+
+/**
+ * Check 10 — el rate limit es por persona Y por org: una persona sola no bloquea
+ * a su organización (public-rate-limit.ts).
+ *
+ * El member agota SU bucket caro (10/min) a golpe de `/graph`; el admin de la
+ * misma org, con el mismo endpoint caro, tiene que seguir recibiendo 200 — el
+ * techo de la org (30/min) es más alto que el de una persona, y los 429 de la
+ * persona no se descuentan de la org.
+ */
+async function checkRateLimitPerPerson(t: Tenant): Promise<void> {
+  const L = t.spec.label;
+  const m1 = t.members[0];
+  if (!m1) return;
+
+  let limited: ApiResponse | null = null;
+  // Hasta 25 intentos: si la ventana de 60 s se recicla a mitad del bucle, 12
+  // podrían no alcanzar. Los 429 de la persona no se descuentan de la org.
+  for (let i = 0; i < 25 && !limited; i += 1) {
+    const res = await api("/graph", m1.apiKey);
+    if (res.status === 429) limited = res;
+  }
+  check(`[${L}] el member agota su bucket caro y recibe 429`, limited !== null);
+  check(
+    `[${L}] ese 429 es code 'rate_limited'`,
+    limited !== null && at(limited.json, "error", "code") === "rate_limited",
+    `code=${limited ? at(limited.json, "error", "code") : "-"}`,
+  );
+
+  const admin = await api("/graph", t.apiKey);
+  check(`[${L}] con el member limitado, el org_admin de la misma org sigue recibiendo 200`, admin.status === 200, `status=${admin.status}`);
+  const m2 = t.members[1];
+  if (m2) {
+    const other = await api("/graph", m2.apiKey);
+    check(`[${L}] y el otro member también`, other.status === 200, `status=${other.status}`);
+  }
+}
+
+/**
+ * Check 11 — la clave es de la PERSONA y abre el banco de su ÚNICA org.
+ *
+ * Una persona con dos membresías es ambigua (resolveMembership 'many') y una sin
+ * membresía no tiene banco: en los dos casos su clave, que sigue vigente en
+ * `api_keys`, deja de autorizar (401) — nunca elige una org por ella ni sirve
+ * datos de la otra.
+ */
+async function checkMembershipLifecycle(self: Tenant, other: Tenant): Promise<void> {
+  const person = self.members[1];
+  if (!person) return;
+  const L = self.spec.label;
+  await prisma.$executeRaw`DELETE FROM rate_limits WHERE key = 'public-api:unknown'`;
+
+  const antes = await api("/health", person.apiKey);
+  check(`[${L}] la clave del member 2 funciona con una sola org -> 200`, antes.status === 200, `status=${antes.status}`);
+
+  await prisma.membership.create({ data: { userId: person.userId, orgId: other.orgId, role: "member" } });
+  const ambigua = await api("/signals?limit=100", person.apiKey);
+  check(`[${L}] misma clave con la persona en DOS orgs -> 401 (no elige)`, ambigua.status === 401, `status=${ambigua.status}`);
+  check(
+    `[${L}] ...y no devuelve nada de ninguna de las dos`,
+    [...self.forbidden, ...other.forbidden].every((needle) => !ambigua.text.includes(needle)),
+  );
+
+  await prisma.membership.deleteMany({ where: { userId: person.userId } });
+  const sinOrg = await api("/health", person.apiKey);
+  check(`[${L}] misma clave con la persona SIN org -> 401`, sinOrg.status === 401, `status=${sinOrg.status}`);
+}
+
 // ==================================== main ==========================================
 
 async function main() {
-  const userA = await makeUser("a");
-  const userB = await makeUser("b");
+  // Se registra todo lo creado ANTES de usarlo, para que el `finally` limpie aunque
+  // la siembra reviente a la mitad.
+  const createdUsers: string[] = [];
+  const createdOrgs: string[] = [];
   let child: DevChild | null = null;
 
-  try {
-    await seedTenant(userA);
-    await seedTenant(userB);
-    const tenantA = await seedTenantData(SPEC_A, userA);
-    const tenantB = await seedTenantData(SPEC_B, userB);
+  async function person(label: string): Promise<string> {
+    const id = await makeUser(label);
+    createdUsers.push(id);
+    return id;
+  }
 
-    for (const t of [tenantA, tenantB]) {
-      t.apiKey = (await createApiKey(t.userId, `QA public ${t.spec.label}`)).plaintext;
-      const revocable = await createApiKey(t.userId, `QA revocable ${t.spec.label}`);
-      t.revocable = { id: revocable.id, plaintext: revocable.plaintext };
+  /** Org + org_admin (createOrganization siembra cuota y catálogo) + banco + members. */
+  async function makeTenant(spec: TenantSpec, memberCount: number): Promise<Tenant> {
+    const l = spec.label.toLowerCase();
+    const adminId = await person(`${l}-admin`);
+    const org = await createOrganization({ name: `QA public ${spec.label}`, adminUserId: adminId });
+    createdOrgs.push(org.orgId);
+
+    const t = await seedTenantData(spec, org.orgId, adminId);
+    t.apiKey = (await createApiKey(adminId, `QA public ${spec.label} admin`)).plaintext;
+    const revocable = await createApiKey(adminId, `QA revocable ${spec.label}`);
+    t.revocable = { id: revocable.id, plaintext: revocable.plaintext };
+
+    for (let i = 1; i <= memberCount; i += 1) {
+      const userId = await person(`${l}-member${i}`);
+      // `memberships` no lleva RLS (es el query que descubre el tenant): prisma global.
+      await prisma.membership.create({ data: { userId, orgId: org.orgId, role: "member" } });
+      const apiKey = (await createApiKey(userId, `QA public ${spec.label} member ${i}`)).plaintext;
+      t.members.push({ userId, apiKey, role: "member" });
+      t.forbidden.push(userId);
     }
+    return t;
+  }
+
+  try {
+    const tenantA = await makeTenant(SPEC_A, 2);
+    const tenantB = await makeTenant(SPEC_B, 1);
+    const adminOf = (t: Tenant): Person => ({ userId: t.userId, apiKey: t.apiKey, role: "org_admin" });
+    const memberOf = (t: Tenant): Person => t.members[0] as Person;
 
     console.log(`\nArrancando "next dev -p ${PORT}"…`);
     child = spawn("npx", ["next", "dev", "-p", String(PORT)], {
@@ -983,6 +1394,9 @@ async function main() {
     console.log("\n── Check 1: aislamiento endpoint por endpoint + check 3: ownerId ─");
     await checkIsolationAndOwnerId(tenantA, tenantB);
     await checkIsolationAndOwnerId(tenantB, tenantA);
+    // Las claves de member también son de su org y solo de su org.
+    await checkIsolationAndOwnerId(tenantA, tenantB, { key: memberOf(tenantA).apiKey, label: "member" });
+    await checkIsolationAndOwnerId(tenantB, tenantA, { key: memberOf(tenantB).apiKey, label: "member" });
 
     console.log("\n── Check 1: las listas devuelven exactamente lo propio ───────────");
     await checkListIdentity(tenantA);
@@ -991,20 +1405,40 @@ async function main() {
     console.log("\n── Check 1: detalle cruzado A->B y B->A (404, nunca 403) ────────");
     await checkCrossTenantDetail(tenantA, tenantB);
     await checkCrossTenantDetail(tenantB, tenantA);
+    await checkCrossTenantDetail(tenantA, tenantB, { key: memberOf(tenantA).apiKey, label: "member" });
+    await checkCrossTenantDetail(tenantB, tenantA, { key: memberOf(tenantB).apiKey, label: "member" });
 
-    console.log("\n── Check 2: los agregados no filtran ────────────────────────────");
-    await checkAggregates(tenantA);
-    await checkAggregates(tenantB);
+    console.log("\n── Check 2: los agregados no filtran (por org y por rol) ────────");
+    for (const t of [tenantA, tenantB]) {
+      await checkAggregates(t, adminOf(t));
+      await checkAggregates(t, memberOf(t));
+    }
 
-    console.log("\n── Check 6: se ve el banco completo (publicadas y pendientes) ───");
+    console.log("\n── Check 6: el org_admin ve el banco completo ───────────────────");
     await checkPublishStatusVisibility(tenantA);
     await checkPublishStatusVisibility(tenantB);
 
     console.log("\n── Check 7: paginación con empates de likedAt ───────────────────");
     await checkPagination(tenantA);
 
+    console.log("\n── Check 8: visibilidad por rol (member solo publicadas) ─────────");
+    for (const t of [tenantA, tenantB]) {
+      await checkRoleDetails(t, adminOf(t));
+      await checkRoleDetails(t, memberOf(t));
+    }
+
+    console.log("\n── Check 9: dos personas de la misma org, el mismo banco ─────────");
+    await checkSameBank(tenantA);
+    await checkSameBank(tenantB);
+
     console.log("\n── Check 4: ciclo de vida de la clave ───────────────────────────");
     await checkKeyLifecycle(tenantA);
+
+    console.log("\n── Check 10: rate limit por persona, no bloquea a la org ─────────");
+    await checkRateLimitPerPerson(tenantA);
+
+    console.log("\n── Check 11: la clave sigue a la membresía ──────────────────────");
+    await checkMembershipLifecycle(tenantA, tenantB);
   } finally {
     if (child) {
       console.log("\nMatando next dev…");
@@ -1015,18 +1449,28 @@ async function main() {
       if (!child.killed) child.kill("SIGKILL");
     }
 
-    // Pase lo que pase: los dos usuarios se van (cascade se lleva su banco entero,
-    // sus claves y sus snapshots) y los buckets de rate limit que dejaron. La base
-    // de desarrollo tiene datos reales de la usuaria y no puede quedar sucia.
+    // Pase lo que pase: las orgs se van (cascade se lleva su banco entero y sus
+    // snapshots), las personas también (cascade: membresías y claves), y los
+    // buckets de rate limit que dejaron. La base de desarrollo tiene datos reales
+    // de la usuaria y no puede quedar sucia.
     await withPlatformBypass(async (tx) => {
-      await tx.user.deleteMany({ where: { id: { in: [userA, userB] } } });
+      await tx.organization.deleteMany({ where: { id: { in: createdOrgs } } });
+      await tx.user.deleteMany({ where: { id: { in: createdUsers } } });
     });
-    await prisma.$executeRaw`
-      DELETE FROM rate_limits
-      WHERE key IN (${`public:${userA}`}, ${`public:${userB}`},
-                    ${`public:expensive:${userA}`}, ${`public:expensive:${userB}`})
-    `;
-    console.log("[cleanup] usuarios de prueba y buckets de rate limit borrados");
+    const bucketKeys = new Set<string>();
+    for (const userId of createdUsers) {
+      for (const orgId of createdOrgs) {
+        for (const expensive of [false, true]) {
+          const b = publicRateLimitBuckets({ userId, orgId }, expensive);
+          bucketKeys.add(b.person);
+          bucketKeys.add(b.org);
+        }
+      }
+    }
+    for (const key of bucketKeys) {
+      await prisma.$executeRaw`DELETE FROM rate_limits WHERE key = ${key}`;
+    }
+    console.log("[cleanup] orgs, personas de prueba y buckets de rate limit borrados");
     await prisma.$disconnect();
   }
 

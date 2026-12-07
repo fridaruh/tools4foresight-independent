@@ -29,6 +29,8 @@ type Props = {
   distribution: DistributionRow[];
   proposed: ProposedCategory[];
   uncategorized: number;
+  /** Solo org_admin edita el catálogo; member lo ve en solo lectura. */
+  canEdit?: boolean;
 };
 
 async function callApi(path: string, init?: RequestInit): Promise<Record<string, unknown>> {
@@ -45,7 +47,7 @@ async function callApi(path: string, init?: RequestInit): Promise<Record<string,
 
 type Draft = { name: string; description: string; examples: string };
 
-export function CategoryEditor({ categories, distribution, proposed, uncategorized }: Props) {
+export function CategoryEditor({ categories, distribution, proposed, uncategorized, canEdit = true }: Props) {
   const router = useRouter();
 
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -288,13 +290,15 @@ export function CategoryEditor({ categories, distribution, proposed, uncategoriz
                 <span className="text-sm text-ink">
                   {p.name} · {p.count}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => createFromProposed(p.name)}
-                  className="label-mono border border-ink px-2 py-1 text-[10px] text-ink transition-colors duration-150 hover:border-brand-orange hover:text-brand-orange"
-                >
-                  Crear como categoría
-                </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => createFromProposed(p.name)}
+                    className="label-mono border border-ink px-2 py-1 text-[10px] text-ink transition-colors duration-150 hover:border-brand-orange hover:text-brand-orange"
+                  >
+                    Crear como categoría
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -304,16 +308,18 @@ export function CategoryEditor({ categories, distribution, proposed, uncategoriz
       <section className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="section-heading text-ink">Catálogo</h2>
-          <button
-            type="button"
-            onClick={() => setCreating((v) => !v)}
-            className="label-mono border border-ink bg-ink px-3 py-1.5 text-brand-white transition-colors duration-150 hover:border-brand-orange hover:bg-brand-orange"
-          >
-            {creating ? "Cancelar" : "Nueva categoría"}
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setCreating((v) => !v)}
+              className="label-mono border border-ink bg-ink px-3 py-1.5 text-brand-white transition-colors duration-150 hover:border-brand-orange hover:bg-brand-orange"
+            >
+              {creating ? "Cancelar" : "Nueva categoría"}
+            </button>
+          )}
         </div>
 
-        {creating && (
+        {canEdit && creating && (
           <div className="flex flex-col gap-2 rounded-xl border border-hairline bg-surface-1 p-4">
             <input
               value={newCat.name}
@@ -348,7 +354,7 @@ export function CategoryEditor({ categories, distribution, proposed, uncategoriz
 
         <ul className="flex flex-col gap-3">
           {sortedCategories.map((cat, index) => {
-            const isEditing = editingId === cat.id;
+            const isEditing = canEdit && editingId === cat.id;
             const isBusy = busyId === cat.id;
             return (
               <li key={cat.id} className="rounded-xl border border-hairline bg-surface-1 p-4">
@@ -408,57 +414,59 @@ export function CategoryEditor({ categories, distribution, proposed, uncategoriz
                           </span>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => move(cat, "up")}
-                          disabled={isBusy || index === 0}
-                          aria-label="Subir"
-                          className="border border-hairline px-2 py-1 text-xs text-ink-subtle hover:border-ink hover:text-ink disabled:opacity-30"
-                        >
-                          ↑
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => move(cat, "down")}
-                          disabled={isBusy || index === sortedCategories.length - 1}
-                          aria-label="Bajar"
-                          className="border border-hairline px-2 py-1 text-xs text-ink-subtle hover:border-ink hover:text-ink disabled:opacity-30"
-                        >
-                          ↓
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => startEdit(cat)}
-                          disabled={isBusy}
-                          className="label-mono border border-hairline px-2 py-1 text-[10px] text-ink-subtle hover:border-ink hover:text-ink disabled:opacity-30"
-                        >
-                          Editar
-                        </button>
-                        {!cat.isFallback && (
+                      {canEdit && (
+                        <div className="flex flex-wrap items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => setFallback(cat.id)}
+                            onClick={() => move(cat, "up")}
+                            disabled={isBusy || index === 0}
+                            aria-label="Subir"
+                            className="border border-hairline px-2 py-1 text-xs text-ink-subtle hover:border-ink hover:text-ink disabled:opacity-30"
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => move(cat, "down")}
+                            disabled={isBusy || index === sortedCategories.length - 1}
+                            aria-label="Bajar"
+                            className="border border-hairline px-2 py-1 text-xs text-ink-subtle hover:border-ink hover:text-ink disabled:opacity-30"
+                          >
+                            ↓
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => startEdit(cat)}
                             disabled={isBusy}
                             className="label-mono border border-hairline px-2 py-1 text-[10px] text-ink-subtle hover:border-ink hover:text-ink disabled:opacity-30"
                           >
-                            Marcar fallback
+                            Editar
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => confirmDelete(cat.id)}
-                          disabled={isBusy || cat.isFallback}
-                          title={cat.isFallback ? "No se puede borrar la categoría de fallback" : undefined}
-                          className={`label-mono border px-2 py-1 text-[10px] transition-colors duration-150 disabled:opacity-30 ${
-                            deletingId === cat.id
-                              ? "border-brand-orange bg-brand-orange text-brand-white"
-                              : "border-hairline text-ink-subtle hover:border-ink hover:text-ink"
-                          }`}
-                        >
-                          {deletingId === cat.id ? "¿Seguro? Borrar" : "Borrar"}
-                        </button>
-                      </div>
+                          {!cat.isFallback && (
+                            <button
+                              type="button"
+                              onClick={() => setFallback(cat.id)}
+                              disabled={isBusy}
+                              className="label-mono border border-hairline px-2 py-1 text-[10px] text-ink-subtle hover:border-ink hover:text-ink disabled:opacity-30"
+                            >
+                              Marcar fallback
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => confirmDelete(cat.id)}
+                            disabled={isBusy || cat.isFallback}
+                            title={cat.isFallback ? "No se puede borrar la categoría de fallback" : undefined}
+                            className={`label-mono border px-2 py-1 text-[10px] transition-colors duration-150 disabled:opacity-30 ${
+                              deletingId === cat.id
+                                ? "border-brand-orange bg-brand-orange text-brand-white"
+                                : "border-hairline text-ink-subtle hover:border-ink hover:text-ink"
+                            }`}
+                          >
+                            {deletingId === cat.id ? "¿Seguro? Borrar" : "Borrar"}
+                          </button>
+                        </div>
+                      )}
                     </div>
                     <p className="text-sm text-ink-subtle">{cat.description || "Sin descripción."}</p>
                     {cat.examples.length > 0 && (
@@ -478,6 +486,7 @@ export function CategoryEditor({ categories, distribution, proposed, uncategoriz
         </ul>
       </section>
 
+      {canEdit && (
       <section className="flex flex-col gap-3 border border-hairline-strong bg-surface-1 p-4">
         <h2 className="section-heading text-ink">Re-categorizar todo (auto)</h2>
         <p className="text-sm text-ink-subtle">
@@ -515,6 +524,7 @@ export function CategoryEditor({ categories, distribution, proposed, uncategoriz
           {recategorizeMsg && <span className="label-mono text-ink-subtle">{recategorizeMsg}</span>}
         </div>
       </section>
+      )}
     </div>
   );
 }

@@ -7,7 +7,7 @@ import { CsvLinksForm } from "@/components/CsvLinksForm";
 import { PipelineToggle } from "@/components/PipelineToggle";
 import { AnalysisPromptsEditor } from "@/components/AnalysisPromptsEditor";
 import { getPromptOverrides, PROMPT_DEFAULTS } from "@/lib/analysis-prompts";
-import { requireUserPage } from "@/lib/require-user";
+import { requireOrgAdminPage } from "@/lib/require-user";
 import { withOwner } from "@/lib/tenant-db";
 import { isXCreditsDepleted } from "@/lib/platform-flags";
 
@@ -58,9 +58,10 @@ export default async function ConexionPage({
 }: {
   searchParams: Promise<{ x_error?: string; x_connected?: string }>;
 }) {
-  const user = await requireUserPage();
+  const user = await requireOrgAdminPage();
   const { x_error } = await searchParams;
-  const ownerId = user.userId;
+  // El tenant es la organización: ownerId = orgId.
+  const ownerId = user.orgId;
 
   const [tenant, xCreditsDepleted] = await Promise.all([
     withOwner(ownerId, async (tx) => {
@@ -71,7 +72,7 @@ export default async function ConexionPage({
             select: { xUserId: true, xUsername: true, createdAt: true, updatedAt: true },
           }),
           tx.ingestionCursor.findFirst({ where: { userId: ownerId } }),
-          tx.userQuota.findFirst({ where: { userId: ownerId } }),
+          tx.userQuota.findFirst({ where: { ownerId } }),
           tx.jobRun.findMany({
             where: { ownerId },
             orderBy: { createdAt: "desc" },

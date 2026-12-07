@@ -191,7 +191,7 @@ export const runEmbed: JobFn = async (ctx): Promise<JobResult> => {
   // lo vuelve a poner en null al terminar.
   if (embedded > 0) {
     await withOwner(ownerId, (tx) =>
-      tx.userQuota.updateMany({ where: { userId: ownerId }, data: { graphDirtyAt: new Date() } }),
+      tx.userQuota.updateMany({ where: { ownerId }, data: { graphDirtyAt: new Date() } }),
     );
   }
 

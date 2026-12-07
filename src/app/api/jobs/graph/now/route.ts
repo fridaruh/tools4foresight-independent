@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireUserApi } from "@/lib/require-user";
+import { requireOrgAdminApi } from "@/lib/require-user";
 import { claimCooldown, runJob } from "@/lib/jobs/runner";
 
 // Dos jobs de 120 s más el margen para responder.
@@ -27,10 +27,10 @@ const STAGE_BUDGET_MS = 120_000;
  * botón. El cron equivalente es `POST /api/jobs/graph` (dispatcher).
  */
 export async function POST() {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
-  const cooldown = await claimCooldown(user.userId, "lastGraphRefreshAt", COOLDOWN_MS);
+  const cooldown = await claimCooldown(user.orgId, "lastGraphRefreshAt", COOLDOWN_MS);
   if (!cooldown.ok) {
     return NextResponse.json(
       {
@@ -42,12 +42,12 @@ export async function POST() {
     );
   }
 
-  const embed = await runJob("embed", user.userId, {
+  const embed = await runJob("embed", user.orgId, {
     trigger: "manual",
     budgetMs: STAGE_BUDGET_MS,
   });
 
-  const graph = await runJob("graph", user.userId, {
+  const graph = await runJob("graph", user.orgId, {
     trigger: "manual",
     budgetMs: STAGE_BUDGET_MS,
   });

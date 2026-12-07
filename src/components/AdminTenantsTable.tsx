@@ -2,13 +2,15 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { AdminOrgManager, type AdminOrgMemberDTO } from "@/components/AdminOrgManager";
 
 /** DTO serializable de `AdminTenantRow` (src/lib/admin-service.ts): fechas como ISO string. */
 export type AdminTenantDTO = {
-  userId: string;
+  orgId: string;
   name: string;
-  email: string;
-  role: string;
+  focus: string | null;
+  billing: "stripe" | "manual";
+  members: AdminOrgMemberDTO[];
   xConnected: boolean;
   xUsername: string | null;
   itemsTotal: number;
@@ -82,7 +84,7 @@ function AdminTenantRow({ tenant }: { tenant: AdminTenantDTO }) {
     setSaving(true);
     setMessage(null);
     try {
-      const res = await fetch(`/api/admin/tenants/${tenant.userId}`, {
+      const res = await fetch(`/api/admin/tenants/${tenant.orgId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...quota, pipelineEnabled }),
@@ -103,13 +105,14 @@ function AdminTenantRow({ tenant }: { tenant: AdminTenantDTO }) {
   const usage = tenant.usage30d;
 
   return (
-    <tr className="border-b border-hairline align-top last:border-b-0">
+    <>
+    <tr className="align-top">
       <td className="min-w-[180px] px-3 py-3">
         <p className="text-sm font-medium text-ink">{tenant.name}</p>
-        <p className="text-xs text-ink-tertiary">{tenant.email}</p>
-        {tenant.role === "platform_admin" && (
-          <p className="label-mono mt-1 text-brand-orange">platform_admin</p>
-        )}
+        <p className="text-xs text-ink-tertiary">
+          {tenant.members.length} {tenant.members.length === 1 ? "miembro" : "miembros"}
+        </p>
+        <p className="label-mono mt-1 text-ink-tertiary">{tenant.billing}</p>
       </td>
 
       <td className="min-w-[120px] px-3 py-3 text-xs text-ink-subtle">
@@ -187,12 +190,23 @@ function AdminTenantRow({ tenant }: { tenant: AdminTenantDTO }) {
         </div>
       </td>
     </tr>
+    <tr className="border-b border-hairline last:border-b-0">
+      <td colSpan={7} className="px-3 pb-4">
+        <AdminOrgManager
+          orgId={tenant.orgId}
+          focus={tenant.focus}
+          billing={tenant.billing}
+          members={tenant.members}
+        />
+      </td>
+    </tr>
+    </>
   );
 }
 
 export function AdminTenantsTable({ tenants }: { tenants: AdminTenantDTO[] }) {
   if (tenants.length === 0) {
-    return <p className="text-sm text-ink-subtle">Todavía no hay tenants registrados.</p>;
+    return <p className="text-sm text-ink-subtle">Todavía no hay organizaciones. Crea la primera con el formulario de arriba.</p>;
   }
 
   return (
@@ -200,7 +214,7 @@ export function AdminTenantsTable({ tenants }: { tenants: AdminTenantDTO[] }) {
       <table className="w-full min-w-[1100px] text-left text-sm">
         <thead>
           <tr className="label-mono border-b border-hairline text-ink-tertiary">
-            <th className="px-3 py-2">Tenant</th>
+            <th className="px-3 py-2">Organización</th>
             <th className="px-3 py-2">X</th>
             <th className="px-3 py-2">Items</th>
             <th className="px-3 py-2">Último JobRun</th>
@@ -211,7 +225,7 @@ export function AdminTenantsTable({ tenants }: { tenants: AdminTenantDTO[] }) {
         </thead>
         <tbody>
           {tenants.map((tenant) => (
-            <AdminTenantRow key={tenant.userId} tenant={tenant} />
+            <AdminTenantRow key={tenant.orgId} tenant={tenant} />
           ))}
         </tbody>
       </table>

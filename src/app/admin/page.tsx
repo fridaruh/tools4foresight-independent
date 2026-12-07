@@ -4,6 +4,7 @@ import { getAdminOverview } from "@/lib/admin-service";
 import { isXCreditsDepleted } from "@/lib/platform-flags";
 import { AdminTenantsTable, type AdminTenantDTO } from "@/components/AdminTenantsTable";
 import { AdminXCreditsFlag } from "@/components/AdminXCreditsFlag";
+import { AdminCreateOrganizationForm } from "@/components/AdminCreateOrganizationForm";
 
 export const dynamic = "force-dynamic";
 
@@ -24,10 +25,11 @@ export default async function AdminPage() {
   ]);
 
   const tenantDtos: AdminTenantDTO[] = tenants.map((t) => ({
-    userId: t.userId,
+    orgId: t.orgId,
     name: t.name,
-    email: t.email,
-    role: t.role,
+    focus: t.focus,
+    billing: t.billing,
+    members: t.members,
     xConnected: t.xConnected,
     xUsername: t.xUsername,
     itemsTotal: t.itemsTotal,
@@ -46,13 +48,13 @@ export default async function AdminPage() {
       <header>
         <h1 className="section-title text-ink">Admin</h1>
         <p className="text-sm text-ink-subtle">
-          Operación de la plataforma: tenants, uso, cuotas y el flag global de créditos de X.
+          Operación de la plataforma: organizaciones, miembros, uso, cuotas y el flag global de créditos de X.
         </p>
       </header>
 
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="border border-hairline bg-surface-1 p-4">
-          <p className="label-mono text-ink-tertiary">Tenants</p>
+          <p className="label-mono text-ink-tertiary">Organizaciones</p>
           <p className="mt-1 text-2xl font-medium tabular-nums text-ink">{totals.tenants}</p>
         </div>
         <div className="border border-hairline bg-surface-1 p-4">
@@ -74,7 +76,16 @@ export default async function AdminPage() {
       <AdminXCreditsFlag initialDepleted={xCreditsDepleted} />
 
       <section className="flex flex-col gap-3">
-        <h2 className="section-heading text-ink">Tenants</h2>
+        <h2 className="section-heading text-ink">Nueva organización</h2>
+        <p className="text-sm text-ink-subtle">
+          Solo tú creas organizaciones. El primer org_admin tiene que haberse registrado ya y no
+          pertenecer a otra organización.
+        </p>
+        <AdminCreateOrganizationForm />
+      </section>
+
+      <section className="flex flex-col gap-3">
+        <h2 className="section-heading text-ink">Organizaciones</h2>
         <p className="text-sm text-ink-subtle">
           Uso de los últimos 30 días por tipo de evento (x_page, ollama_call, openai_embed). Edita
           la cuota y guarda: aplica en la próxima corrida del pipeline.

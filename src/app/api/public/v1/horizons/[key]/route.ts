@@ -7,7 +7,7 @@
  */
 import type { NextRequest } from "next/server";
 import { PublicApiError } from "@/lib/public-api-auth";
-import { handleOptions, ok, withPublicApi } from "@/lib/public-api-response";
+import { handleOptions, ok, withPublicApi, type PublicAuthContext } from "@/lib/public-api-response";
 import { withOwner } from "@/lib/tenant-db";
 import { isHorizon } from "@/lib/horizons";
 import { THEME_SELECT, toHorizon, toThemeSummary } from "@/lib/public-dto";
@@ -18,7 +18,7 @@ export const runtime = "nodejs";
 async function handler(
   request: NextRequest,
   { params }: { params: Promise<{ key: string }> },
-  { ownerId }: { ownerId: string; keyId: string },
+  { ownerId, orgRole }: PublicAuthContext,
 ) {
   const { key } = await params;
 
@@ -31,7 +31,7 @@ async function handler(
   // temas vivos del horizonte pertenece a la misma respuesta.
   const { counts, macros, themes } = await withOwner(ownerId, async (tx) => {
     const [counts, macros, themes] = await Promise.all([
-      horizonCounts(tx, ownerId),
+      horizonCounts(tx, ownerId, { orgRole }),
       macroThemesByHorizon(tx, ownerId, true),
       tx.semanticCluster.findMany({
         where: { ownerId, status: "alive", horizon: key },

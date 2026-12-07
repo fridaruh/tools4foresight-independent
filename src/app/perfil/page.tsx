@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { requireUserPage } from "@/lib/require-user";
+import { requireIdentityPage } from "@/lib/require-user";
 import { ProfileForms } from "@/components/ProfileForms";
 import { ApiKeysManager } from "@/components/ApiKeysManager";
 
@@ -9,7 +9,8 @@ export const metadata = { robots: { index: false, follow: false } };
 // Mi perfil: nombre, email y contraseña del usuario de la sesión. Llega aquí
 // desde el círculo de cuenta de la nav.
 export default async function PerfilPage() {
-  const user = await requireUserPage();
+  // El perfil es de la PERSONA: solo exige sesión, no organización.
+  const user = await requireIdentityPage();
 
   const credential = await prisma.account.findFirst({
     where: { userId: user.userId, providerId: "credential" },

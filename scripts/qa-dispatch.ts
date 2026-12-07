@@ -8,7 +8,7 @@
  * lo que sí entra es todo lo que decide A QUIÉN se despacha, que es donde un
  * error cruza datos entre tenants.
  *
- * Se crean dos tenants:
+ * Se crean dos tenants (organizaciones, cada una con su org_admin):
  *   A — con XAuthToken (falso, pero cifrado de verdad con token-crypto) y cursor.
  *   B — sin conectar X.
  *
@@ -22,17 +22,18 @@
  *   5. `runJob("fetch", A)` deja un `job_run` con status ok y processed 0
  *      (el tenant no tiene items).
  *   6. `claimCooldown` deja pasar una vez y bloquea la segunda.
+ *   7. Lo que el dispatcher enumera son ids de ORGANIZACIÓN, nunca de persona:
+ *      el `?owner=` del fan-out tiene que ser un `organizations.id`.
  *
- * Al final borra los dos usuarios.
+ * Al final borra las dos organizaciones (cascade: su banco) y sus personas.
  */
 import "dotenv/config";
-import { randomUUID } from "node:crypto";
 import { prisma } from "../src/lib/prisma";
-import { withOwner, withPlatformBypass } from "../src/lib/tenant-db";
-import { seedTenant } from "../src/lib/seed-tenant";
+import { withOwner } from "../src/lib/tenant-db";
 import { encryptToken } from "../src/lib/token-crypto";
 import { listEligibleTenants } from "../src/lib/jobs/dispatcher";
 import { claimCooldown, runJob } from "../src/lib/jobs/runner";
+import { QaFixtures } from "./qa-helpers/orgs";
 
 let failures = 0;
 
@@ -45,45 +46,34 @@ function check(name: string, ok: boolean, detail = "") {
   }
 }
 
-async function makeUser(label: string): Promise<string> {
-  const id = randomUUID();
-  await withPlatformBypass((tx) =>
-    tx.user.create({
-      data: {
-        id,
-        name: `QA ${label}`,
-        email: `qa-dispatch-${label}-${id}@tools4foresight.test`,
-        role: "user",
-      },
-    }),
-  );
-  await seedTenant(id);
-  return id;
-}
-
 /** Un XAuthToken plausible: los tokens van cifrados igual que los de verdad. */
-async function connectX(userId: string) {
-  await withOwner(userId, (tx) =>
+/** `userId` en las tablas legadas de X guarda el id de la ORGANIZACIÓN. */
+async function connectX(orgId: string) {
+  await withOwner(orgId, (tx) =>
     tx.xAuthToken.create({
       data: {
-        userId,
-        xUserId: `qa-${userId.slice(0, 8)}`,
-        accessToken: encryptToken(`qa-access-${userId}`),
-        refreshToken: encryptToken(`qa-refresh-${userId}`),
+        userId: orgId,
+        xUserId: `qa-${orgId.slice(0, 8)}`,
+        accessToken: encryptToken(`qa-access-${orgId}`),
+        refreshToken: encryptToken(`qa-refresh-${orgId}`),
         expiresAt: new Date(Date.now() + 3_600_000),
       },
     }),
   );
-  await withOwner(userId, (tx) =>
-    tx.ingestionCursor.create({ data: { userId, lastStatus: "idle" } }),
+  await withOwner(orgId, (tx) =>
+    tx.ingestionCursor.create({ data: { userId: orgId, lastStatus: "idle" } }),
   );
 }
 
 async function main() {
-  const a = await makeUser("a");
-  const b = await makeUser("b");
+  const fx = new QaFixtures("dispatch");
 
   try {
+    const orgA = await fx.createOrg("a");
+    const orgB = await fx.createOrg("b");
+    const a = orgA.orgId;
+    const b = orgB.orgId;
+
     await connectX(a);
 
     // --- 1. ingest: solo el que tiene X conectado ---
@@ -100,7 +90,7 @@ async function main() {
     );
 
     await withOwner(a, (tx) =>
-      tx.userQuota.updateMany({ where: { userId: a }, data: { graphDirtyAt: new Date() } }),
+      tx.userQuota.updateMany({ where: { ownerId: a }, data: { graphDirtyAt: new Date() } }),
     );
 
     const graphAfter = await listEligibleTenants("graph");
@@ -130,7 +120,7 @@ async function main() {
 
     // --- 4. pipelineEnabled = false lo saca de todo ---
     await withOwner(a, (tx) =>
-      tx.userQuota.updateMany({ where: { userId: a }, data: { pipelineEnabled: false } }),
+      tx.userQuota.updateMany({ where: { ownerId: a }, data: { pipelineEnabled: false } }),
     );
     const disabled = await Promise.all([
       listEligibleTenants("ingest"),
@@ -142,7 +132,7 @@ async function main() {
       disabled.every((list) => !list.includes(a)),
     );
     await withOwner(a, (tx) =>
-      tx.userQuota.updateMany({ where: { userId: a }, data: { pipelineEnabled: true } }),
+      tx.userQuota.updateMany({ where: { ownerId: a }, data: { pipelineEnabled: true } }),
     );
 
     // --- 5. runJob deja la corrida registrada ---
@@ -166,9 +156,20 @@ async function main() {
     const second = await claimCooldown(a, "lastManualSyncAt", 30 * 60 * 1000);
     check("el primer claim del cooldown pasa", first.ok === true);
     check("el segundo claim del cooldown se bloquea", second.ok === false);
+
+    // --- 7. el dispatcher habla en ids de organización ---
+    const all = await Promise.all([
+      listEligibleTenants("ingest"),
+      listEligibleTenants("analyze"),
+      listEligibleTenants("graph"),
+    ]);
+    const flat = all.flat();
+    check(
+      "ninguna lista del dispatcher trae el id de una PERSONA (solo organizaciones)",
+      !flat.includes(orgA.adminUserId) && !flat.includes(orgB.adminUserId),
+    );
   } finally {
-    await withPlatformBypass((tx) => tx.user.deleteMany({ where: { id: { in: [a, b] } } }));
-    console.log("\n[cleanup] usuarios de prueba borrados");
+    await fx.cleanup();
     await prisma.$disconnect();
   }
 

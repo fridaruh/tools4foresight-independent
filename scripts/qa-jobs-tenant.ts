@@ -3,7 +3,8 @@
  *
  *   npm run qa:jobs
  *
- * Crea dos tenants (A y B) con seedTenant, les mete 3 liked_items a cada uno
+ * Crea dos tenants (organizaciones A y B, con `createOrganization`, que siembra
+ * cuota y catálogo), les mete 3 liked_items a cada uno
  * (fetchStatus not_applicable, sin categoría) y levanta un servidor HTTP local que
  * imita /api/chat de Ollama: responde con una clasificación válida ("Otros"/"AI
  * News", que sí existen en el catálogo sembrado) cuando la llamada trae `format`
@@ -16,17 +17,18 @@
  * tldr/impacto/por qué importa llenos, y que se registraron los UsageEvent de
  * `ollama_call`.
  *
- * Al final borra los dos usuarios de prueba y apaga el servidor mock.
+ * Al final borra las dos organizaciones (cascade: su banco) y sus personas, y
+ * apaga el servidor mock.
  */
 import "dotenv/config";
 import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { prisma } from "../src/lib/prisma";
-import { withOwner, withPlatformBypass } from "../src/lib/tenant-db";
-import { seedTenant } from "../src/lib/seed-tenant";
+import { withOwner } from "../src/lib/tenant-db";
 import { runCategorize } from "../src/lib/jobs/categorize";
 import { runAnalyze } from "../src/lib/jobs/analyze";
 import type { JobContext } from "../src/lib/jobs/types";
+import { QaFixtures } from "./qa-helpers/orgs";
 
 let failures = 0;
 
@@ -102,22 +104,6 @@ function startMockOllama(): Promise<{ port: number; close: () => Promise<void> }
 
 // --- Fixtures -------------------------------------------------------------------
 
-async function makeUser(label: string): Promise<string> {
-  const id = randomUUID();
-  await withPlatformBypass((tx) =>
-    tx.user.create({
-      data: {
-        id,
-        name: `QA ${label}`,
-        email: `qa-jobs-${label}-${id}@tools4foresight.test`,
-        role: "user",
-      },
-    }),
-  );
-  await seedTenant(id);
-  return id;
-}
-
 async function makeLikedItems(ownerId: string, label: string, count: number): Promise<void> {
   await withOwner(ownerId, async (tx) => {
     for (let i = 0; i < count; i++) {
@@ -153,15 +139,17 @@ async function main() {
   process.env.OLLAMA_API_KEY = "qa-mock-key";
   process.env.OLLAMA_HOST = `http://127.0.0.1:${mock.port}`;
 
-  const userA = await makeUser("a");
-  const userB = await makeUser("b");
+  const fx = new QaFixtures("jobs");
 
   try {
-    await makeLikedItems(userA, "a", 3);
-    await makeLikedItems(userB, "b", 3);
+    const orgA = (await fx.createOrg("a")).orgId;
+    const orgB = (await fx.createOrg("b")).orgId;
+
+    await makeLikedItems(orgA, "a", 3);
+    await makeLikedItems(orgB, "b", 3);
 
     // --- runCategorize solo para A ---
-    const categorizeResult = await runCategorize(makeCtx(userA, 60_000));
+    const categorizeResult = await runCategorize(makeCtx(orgA, 60_000));
     check("runCategorize(A) devuelve ok", categorizeResult.ok === true, JSON.stringify(categorizeResult));
     check(
       "runCategorize(A) no se detuvo por presupuesto",
@@ -169,13 +157,13 @@ async function main() {
       JSON.stringify(categorizeResult),
     );
 
-    const categorizedA = await withOwner(userA, (tx) =>
-      tx.likedItem.count({ where: { ownerId: userA, category: { not: null } } }),
+    const categorizedA = await withOwner(orgA, (tx) =>
+      tx.likedItem.count({ where: { ownerId: orgA, category: { not: null } } }),
     );
     check("los 3 items de A quedaron categorizados", categorizedA === 3, `quedaron ${categorizedA}`);
 
-    const categorizedB = await withOwner(userB, (tx) =>
-      tx.likedItem.count({ where: { ownerId: userB, category: { not: null } } }),
+    const categorizedB = await withOwner(orgB, (tx) =>
+      tx.likedItem.count({ where: { ownerId: orgB, category: { not: null } } }),
     );
     check(
       "runCategorize(A) no tocó a B: sus 3 items siguen sin categoría",
@@ -187,7 +175,7 @@ async function main() {
     // Budget cómodamente por encima del margen interno (ANALYSIS_TIMEOUT_MS =
     // 90_000 en src/lib/analyze.ts): con menos, budgetExceeded() corta antes de
     // arrancar el primer item.
-    const analyzeResult = await runAnalyze(makeCtx(userA, 120_000));
+    const analyzeResult = await runAnalyze(makeCtx(orgA, 120_000));
     check("runAnalyze(A) devuelve ok", analyzeResult.ok === true, JSON.stringify(analyzeResult));
     check(
       "runAnalyze(A) no se detuvo por presupuesto ni por cuota",
@@ -195,9 +183,9 @@ async function main() {
       JSON.stringify(analyzeResult),
     );
 
-    const analyzedA = await withOwner(userA, (tx) =>
+    const analyzedA = await withOwner(orgA, (tx) =>
       tx.likedItem.findMany({
-        where: { ownerId: userA },
+        where: { ownerId: orgA },
         select: { tldr: true, impact: true, whyMatters: true },
       }),
     );
@@ -207,9 +195,9 @@ async function main() {
       JSON.stringify(analyzedA),
     );
 
-    const analyzedB = await withOwner(userB, (tx) =>
+    const analyzedB = await withOwner(orgB, (tx) =>
       tx.likedItem.findMany({
-        where: { ownerId: userB },
+        where: { ownerId: orgB },
         select: { tldr: true, impact: true, whyMatters: true },
       }),
     );
@@ -219,8 +207,8 @@ async function main() {
       JSON.stringify(analyzedB),
     );
 
-    const ollamaEvents = await withOwner(userA, (tx) =>
-      tx.usageEvent.findMany({ where: { userId: userA, kind: "ollama_call" } }),
+    const ollamaEvents = await withOwner(orgA, (tx) =>
+      tx.usageEvent.findMany({ where: { ownerId: orgA, kind: "ollama_call" } }),
     );
     check(
       "se registraron al menos 3 UsageEvent de kind=ollama_call para A",
@@ -228,8 +216,7 @@ async function main() {
       `hay ${ollamaEvents.length}`,
     );
   } finally {
-    await withPlatformBypass((tx) => tx.user.deleteMany({ where: { id: { in: [userA, userB] } } }));
-    console.log("\n[cleanup] usuarios de prueba borrados");
+    await fx.cleanup();
     await mock.close();
     await prisma.$disconnect();
   }

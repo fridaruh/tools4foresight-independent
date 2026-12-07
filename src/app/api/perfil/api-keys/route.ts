@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireUserApi } from "@/lib/require-user";
+import { requireIdentityApi } from "@/lib/require-user";
 import {
   ApiKeyLimitError,
   createApiKey,
@@ -16,7 +16,7 @@ const MAX_NAME_LENGTH = 60;
 
 /** Las claves vigentes del usuario. El texto plano nunca vuelve aquí: la base no lo tiene. */
 export async function GET() {
-  const user = await requireUserApi();
+  const user = await requireIdentityApi();
   if (user instanceof NextResponse) return user;
 
   const keys = await listApiKeys(user.userId);
@@ -30,7 +30,7 @@ export async function GET() {
  * y tiene que crear otra. `no-store` explícito porque el cuerpo es un secreto.
  */
 export async function POST(request: NextRequest) {
-  const user = await requireUserApi();
+  const user = await requireIdentityApi();
   if (user instanceof NextResponse) return user;
 
   let body: { name?: unknown };
@@ -79,7 +79,7 @@ export async function POST(request: NextRequest) {
  * descubrir ids ajenos.
  */
 export async function DELETE(request: NextRequest) {
-  const user = await requireUserApi();
+  const user = await requireIdentityApi();
   if (user instanceof NextResponse) return user;
 
   const id = request.nextUrl.searchParams.get("id")?.trim();

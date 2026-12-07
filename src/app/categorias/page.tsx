@@ -18,12 +18,17 @@ export const dynamic = "force-dynamic";
 export default async function CategoriasPage() {
   const user = await requireUserPage();
 
+  const isAdmin = user.orgRole === "org_admin";
+  // member es lector: solo cuenta y ve lo publicado.
+  const visible = isAdmin ? {} : { publishStatus: "published" as const };
+  const ownerId = user.orgId;
+
   const { categories, distribution, uncategorizedCount, proposed, lowConfidence, sources } = await withOwner(
-    user.userId,
+    ownerId,
     async (tx) => {
-      const overview = await getCategoriesOverview(tx, user.userId);
+      const overview = await getCategoriesOverview(tx, ownerId);
       const lowConfidence = await tx.likedItem.findMany({
-        where: { ownerId: user.userId, categoryConfidence: { lt: 0.6 }, categorySource: "auto" },
+        where: { ownerId, ...visible, categoryConfidence: { lt: 0.6 }, categorySource: "auto" },
         orderBy: { categoryConfidence: "asc" },
         take: 15,
         select: {
@@ -36,9 +41,25 @@ export default async function CategoriasPage() {
         },
       });
       const sourceRows = await tx.likedItem.findMany({
-        where: { ownerId: user.userId },
+        where: { ownerId, ...visible },
         select: { source: true, authorHandle: true, contentUrl: true, tweetUrl: true },
       });
+      if (!isAdmin) {
+        // getCategoriesOverview cuenta todo el banco; el lector solo ve lo publicado.
+        const grouped = await tx.likedItem.groupBy({
+          by: ["category"],
+          where: { ownerId, publishStatus: "published" },
+          _count: { _all: true },
+        });
+        const countByName = new Map(grouped.map((row) => [row.category, row._count._all]));
+        overview.distribution = overview.categories.map((c) => ({
+          id: c.id,
+          name: c.name,
+          count: countByName.get(c.name) ?? 0,
+        }));
+        overview.uncategorizedCount = countByName.get(null) ?? 0;
+        overview.proposed = [];
+      }
       return { ...overview, lowConfidence, sources: summarizeSources(sourceRows) };
     },
   );
@@ -63,11 +84,12 @@ export default async function CategoriasPage() {
         <div>
           <h1 className="section-title text-ink">Categorías</h1>
           <p className="text-sm text-ink-subtle">
-            Tu catálogo de categorías: cómo lo edites cambia con qué clasifica el modelo la próxima
-            vez que corra.
+            {isAdmin
+              ? "Tu catálogo de categorías: cómo lo edites cambia con qué clasifica el modelo la próxima vez que corra."
+              : "Las categorías con las que tu organización clasifica sus señales."}
           </p>
         </div>
-        {uncategorized > 0 && (
+        {isAdmin && uncategorized > 0 && (
           <RunJobButton path="/api/jobs/categorize/run" label="Categorizar pendientes" />
         )}
       </header>
@@ -79,10 +101,11 @@ export default async function CategoriasPage() {
         distribution={distribution}
         proposed={proposed}
         uncategorized={uncategorized}
+        canEdit={isAdmin}
       />
 
 
-      {lowConfidence.length > 0 && (
+      {isAdmin && lowConfidence.length > 0 && (
         <section className="flex flex-col gap-3">
           <h2 className="section-heading text-ink">Clasificaciones dudosas</h2>
           <p className="text-sm text-ink-subtle">

@@ -4,9 +4,12 @@
  * credenciales de la API pública — no hay claves de entorno (PLAN_MCP §0.1): una
  * clave sin dueño no tendría banco que leer.
  *
- * Aquí la clave no prueba que pagaste: **es la identidad del banco**. Resolverla
- * devuelve un `ownerId`, y todo lo que se lea después pasa por
- * `withOwner(ownerId, …)`.
+ * Aquí la clave no prueba que pagaste: **es la identidad de una persona**, y por
+ * su membresía, del banco de su organización. Resolverla devuelve
+ * `{ userId, orgId, orgRole }` (+ `ownerId` = `orgId`), y todo lo que se lea
+ * después pasa por `withOwner(orgId, …)`. La clave sigue siendo POR PERSONA
+ * (`api_keys.user_id`): si la persona deja la organización, su clave deja de abrir
+ * ese banco sin tocar la tabla de claves.
  *
  * POR QUÉ ESTE MÓDULO USA `prisma` GLOBAL Y NO `tenantClient`:
  *   `api_keys` NO es una tabla de tenant y no lleva política de RLS — es la misma
@@ -26,6 +29,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { prisma } from "@/lib/prisma";
+import { resolveMembership, type OrgRole } from "@/lib/organizations";
 
 /** Prefijo fijo de toda clave: la hace reconocible en un log, un .env o un secret scanner. */
 export const KEY_PREFIX = "t4f_";
@@ -168,23 +172,40 @@ function touchLastUsed(keyId: string, userId: string, lastUsedAt: Date | null): 
     });
 }
 
+/** Lo que identifica una clave válida: la fila, la persona y el banco que abre. */
+export type ResolvedApiKey = {
+  /** Fila de `api_keys`. Es lo único que se loguea. */
+  keyId: string;
+  /** La PERSONA dueña de la clave. No es un ownerId. */
+  userId: string;
+  /** La organización de esa persona: el tenant. */
+  orgId: string;
+  /** Rol de la persona dentro de `orgId`. */
+  orgRole: OrgRole;
+  /**
+   * Alias de `orgId`, con el nombre que espera `withOwner()`. Se conserva para que
+   * el código existente de la API pública y del MCP siga pasando el TENANT
+   * correcto sin cambios. Es exactamente el mismo valor que `orgId`.
+   */
+  ownerId: string;
+};
+
 /**
- * Resuelve una clave a su dueño: `{ keyId, ownerId }`, o `null` si no vale.
- *
- * `ownerId` y no `userId` a propósito: en este repo el dueño de la clave ES el
- * dueño del banco, y llamarlo por el nombre que espera `withOwner()` evita que
- * alguien lo pase donde no va.
+ * Resuelve una clave: `ResolvedApiKey`, o `null` si no vale.
  *
  * La regla de acceso es la mínima (PLAN_MCP §3): la clave existe, no está
- * revocada, y el usuario existe. No hay Stripe, planes ni paywall en este repo —
- * cada quien lee su propio banco, no contenido ajeno de pago. El `include` del
- * usuario no es decorativo: confirma que la fila de `users` sigue ahí, porque un
- * banco sin dueño no es leíble. Si algún día hay planes, ESTE es el punto de
- * enganche y solo este.
+ * revocada, la persona existe Y pertenece a exactamente UNA organización. Una
+ * persona sin organización no tiene banco que leer; una con varias es ambigua y
+ * no se elige por ella (ver `resolveMembership` en src/lib/organizations.ts). En
+ * ambos casos la clave no autoriza — mismo `null` (401) que una clave inválida,
+ * para no abrir un oráculo sobre el estado de la cuenta; el motivo se loguea por
+ * `keyId`. No hay Stripe, planes ni paywall aquí; si algún día los hay, ESTE es el
+ * punto de enganche y solo este.
+ *
+ * `api_keys` y `memberships` se leen con el `prisma` global: ninguna lleva RLS
+ * porque las dos son el query que DESCUBRE el tenant (ver cabecera).
  */
-export async function resolveApiKey(
-  plaintext: string,
-): Promise<{ keyId: string; ownerId: string } | null> {
+export async function resolveApiKey(plaintext: string): Promise<ResolvedApiKey | null> {
   if (!plaintext.startsWith(KEY_PREFIX)) return null; // no es una clave nuestra: ni consultamos
 
   const row = await prisma.apiKey.findUnique({
@@ -201,6 +222,22 @@ export async function resolveApiKey(
   if (!row || row.revokedAt !== null) return null;
   if (!row.user) return null;
 
+  const membership = await resolveMembership(row.userId);
+  if (membership.kind !== "one") {
+    console.warn(
+      `[api-keys] clave ${row.id} rechazada: la persona tiene ${
+        membership.kind === "none" ? "0" : "más de 1"
+      } organizaciones`,
+    );
+    return null;
+  }
+
   touchLastUsed(row.id, row.userId, row.lastUsedAt);
-  return { keyId: row.id, ownerId: row.userId };
+  return {
+    keyId: row.id,
+    userId: row.userId,
+    orgId: membership.orgId,
+    orgRole: membership.orgRole,
+    ownerId: membership.orgId,
+  };
 }

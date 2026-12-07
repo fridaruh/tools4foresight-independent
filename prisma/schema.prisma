@@ -1,10 +1,15 @@
 // Prisma schema para tools4foresight (multi-tenant).
 //
 // Regla no negociable (PLAN §1): TODA tabla del pipeline lleva `owner_id`
-// (o `user_id` para las tablas 1:1 con el usuario) y TODO query lo filtra,
+// (o `user_id` en las dos tablas legadas de X) y TODO query lo filtra,
 // incluido cada $queryRaw/$executeRaw. La segunda barrera es RLS en Postgres
 // (migración `_rls`): las políticas leen `current_setting('app.owner_id')`, que
 // se fija con `withOwner()` de src/lib/tenant-db.ts dentro de una transacción.
+//
+// Desde la Fase 1 de Organizaciones el TENANT ES LA ORGANIZACIÓN: `owner_id` es el
+// id de una fila de `organizations`, no de `users`. Mismo nombre de columna, mismas
+// políticas, mismo `withOwner(orgId, …)`. Las personas (`users`) entran a un banco
+// a través de `memberships`. Ver el comentario de `model Organization`.
 
 generator client {
   provider = "prisma-client"
@@ -17,11 +22,11 @@ datasource db {
 
 // --- Auth (better-auth, magic link) ---
 
-// Un tenant = un User. `role` distingue al dueño de la plataforma (Frida) del
-// resto; NO controla el acceso al banco de señales: cada usuario es dueño del
-// suyo y lo ve completo.
-//   user           -> usuario normal, dueño de su tenant
-//   platform_admin -> Frida: panel /admin, cuotas, flags globales (Fase 5)
+// Una PERSONA. Ya no es el tenant: el banco de señales es de la organización
+// (`Organization`) y la persona llega a él por su `Membership`.
+// `role` es el rol GLOBAL de plataforma, independiente del rol dentro de la org:
+//   user           -> persona normal; qué banco ve lo decide su membresía
+//   platform_admin -> Frida: panel /admin, crea organizaciones, cuotas, flags
 model User {
   id            String   @id @default(uuid())
   name          String
@@ -32,13 +37,47 @@ model User {
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
-  sessions Session[]
-  accounts Account[]
-  // Credenciales de portador del usuario. No es tabla de tenant (no lleva RLS:
+  // Tablas POR PERSONA (llevan user_id, no owner_id).
+  sessions    Session[]
+  accounts    Account[]
+  // Credenciales de portador de la persona. No es tabla de tenant (no lleva RLS:
   // es el query que descubre al tenant), pero sí muere con la cuenta.
-  apiKeys  ApiKey[]
+  apiKeys     ApiKey[]
+  // A qué organización(es) pertenece. Borrar la persona borra su membresía, NO el
+  // banco: el banco es de la organización.
+  memberships Membership[]
 
-  // Tenant: todo lo de abajo muere con el usuario (borrar cuenta = borrar banco).
+  @@map("users")
+}
+
+// --- Organizaciones (el tenant) ---
+
+// EL TENANT. `organizations.id` es el valor de `owner_id` en todas las tablas de
+// tenant y el que se pasa a `withOwner()` / `tenantClient()`.
+//
+// Las crea la platform admin (src/lib/organizations.ts -> createOrganization); un
+// registro nuevo NO crea organización: una persona sin membresía no tiene banco.
+// Migración de datos (`_organizations`): cada usuario que existía antes se volvió
+// una organización unipersonal con `id = users.id`, así que ninguna fila del
+// pipeline cambió de `owner_id`.
+//
+// SIN RLS A PROPÓSITO (igual que `memberships`, ver abajo): no guarda contenido del
+// banco, solo su ficha (nombre, enfoque, facturación), y el panel de plataforma la
+// lista entera. Compensación: todo acceso lleva el `id` (orgId) en el `where`,
+// salvo el listado del panel de plataforma (platform_admin).
+model Organization {
+  id        String   @id @default(uuid())
+  name      String
+  /// "Enfoque de la organización": texto libre que llena la platform admin.
+  focus     String?
+  /// stripe | manual. `manual` = se cobra fuera de la app (o no se cobra).
+  billing   String   @default("manual")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  memberships Membership[]
+
+  // Tenant: todo lo de abajo muere con la organización (borrar org = borrar banco).
   xAuthToken            XAuthToken?
   ingestionCursor       IngestionCursor?
   quota                 UserQuota?
@@ -56,7 +95,37 @@ model User {
   graphSnapshotMembers  GraphSnapshotMember[]
   promptSettings        PromptSetting[]
 
-  @@map("users")
+  @@map("organizations")
+}
+
+// Persona <-> organización, con su rol DENTRO de esa organización:
+//   org_admin -> administra la org (miembros, invitaciones, ajustes del banco)
+//   member    -> usa el banco
+//
+// Unique (userId, orgId) y NO unique(userId): el modelo admite varias membresías
+// por persona a futuro. HOY la resolución de sesión exige exactamente una y, si
+// hay más, falla de forma explícita (ver resolveMembership en
+// src/lib/organizations.ts) en vez de elegir una: elegir mal mezclaría bancos.
+//
+// SIN RLS A PROPÓSITO: es EL query que descubre el tenant de una sesión o de una
+// API key (userId -> orgId). Corre antes de que exista un `app.owner_id` que fijar;
+// con una política encima devolvería cero filas siempre — el mismo argumento
+// circular que `api_keys`. Compensación: todo acceso lleva `userId` u `orgId` en el
+// `where`, sin excepción.
+model Membership {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  orgId     String   @map("org_id")
+  role      String   @default("member")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, orgId])
+  @@index([orgId])
+  @@map("memberships")
 }
 
 model Session {
@@ -108,7 +177,9 @@ model Verification {
 
 // Claves de la API pública (/api/public/v1) y del MCP remoto. Cada persona las
 // genera desde /perfil; no hay claves de entorno ni claves compartidas (PLAN_MCP
-// §0.1): una clave sin dueño no tendría banco que leer.
+// §0.1): una clave sin dueño no tendría banco que leer. La clave es de la PERSONA
+// (`user_id`); el banco que abre es el de su organización, que se resuelve por
+// `memberships` al usar la clave (resolveApiKey).
 //
 // SIN RLS A PROPÓSITO — la misma excepción que sessions/accounts/verifications.
 // `resolveApiKey()` (src/lib/api-keys.ts) es EL query que descubre quién es el
@@ -158,18 +229,20 @@ model ApiKey {
 
 // --- Tenant: cuotas y uso ---
 
-// Límites y contadores por tenant. Los contadores se reinician cuando
-// `windowResetAt` queda en el pasado (ver src/lib/quota.ts, Fase 2).
+// Límites y contadores por tenant (organización). Los contadores se reinician
+// cuando `windowResetAt` queda en el pasado (ver src/lib/quota.ts, Fase 2).
+// El nombre `UserQuota`/`user_quotas` es histórico (del tenant = usuario); la
+// columna de dueño ya es `owner_id` = id de organización.
 model UserQuota {
-  userId             String   @id @map("user_id")
-  xPagesPerDay       Int      @default(2) @map("x_pages_per_day")
-  xBackfillPages     Int      @default(3) @map("x_backfill_pages")
-  xBackfillMonths    Int      @default(3) @map("x_backfill_months")
-  analyzeItemsPerDay Int      @default(150) @map("analyze_items_per_day")
-  xPagesUsedToday    Int      @default(0) @map("x_pages_used_today")
-  analyzeUsedToday   Int      @default(0) @map("analyze_used_today")
-  windowResetAt      DateTime @default(now()) @map("window_reset_at")
-  pipelineEnabled    Boolean  @default(true) @map("pipeline_enabled")
+  ownerId            String    @id @map("owner_id")
+  xPagesPerDay       Int       @default(2) @map("x_pages_per_day")
+  xBackfillPages     Int       @default(3) @map("x_backfill_pages")
+  xBackfillMonths    Int       @default(3) @map("x_backfill_months")
+  analyzeItemsPerDay Int       @default(150) @map("analyze_items_per_day")
+  xPagesUsedToday    Int       @default(0) @map("x_pages_used_today")
+  analyzeUsedToday   Int       @default(0) @map("analyze_used_today")
+  windowResetAt      DateTime  @default(now()) @map("window_reset_at")
+  pipelineEnabled    Boolean   @default(true) @map("pipeline_enabled")
   // Marca de "el grafo de este tenant quedó sucio" (publicó/despublicó algo).
   // El cron de grafo solo procesa tenants con graphDirtyAt != null (PLAN 3.10).
   graphDirtyAt       DateTime? @map("graph_dirty_at")
@@ -179,18 +252,18 @@ model UserQuota {
   //   lastGraphRefreshAt  -> POST /api/jobs/graph/now  (10 min)
   lastManualSyncAt   DateTime? @map("last_manual_sync_at")
   lastGraphRefreshAt DateTime? @map("last_graph_refresh_at")
-  createdAt          DateTime @default(now()) @map("created_at")
-  updatedAt          DateTime @updatedAt @map("updated_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
   @@map("user_quotas")
 }
 
-// Auditoría de costo por tenant: una fila por llamada externa.
+// Auditoría de costo por tenant (organización): una fila por llamada externa.
 model UsageEvent {
   id        String   @id @default(uuid())
-  userId    String   @map("user_id")
+  ownerId   String   @map("owner_id")
   // x_page | ollama_call | openai_embed | fetch
   kind      String
   units     Int
@@ -198,9 +271,9 @@ model UsageEvent {
   tokensOut Int?     @map("tokens_out")
   createdAt DateTime @default(now()) @map("created_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
-  @@index([userId, createdAt(sort: Desc)])
+  @@index([ownerId, createdAt(sort: Desc)])
   @@map("usage_events")
 }
 
@@ -219,7 +292,7 @@ model JobRun {
   error      String?
   createdAt  DateTime  @default(now()) @map("created_at")
 
-  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
   @@index([ownerId, job, startedAt(sort: Desc)])
   @@map("job_runs")
@@ -246,6 +319,11 @@ model RateLimit {
 }
 
 // --- Tenant: conexión con X ---
+//
+// LEGADO (se elimina en la Fase 3). Estas dos tablas conservan la columna
+// `user_id` por no invertir en ellas, pero desde la Fase 1 de Organizaciones su
+// valor es el ID DE LA ORGANIZACIÓN (FK a `organizations`), igual que `owner_id` en
+// el resto: la política de RLS la compara contra `app.owner_id`.
 
 model XAuthToken {
   id           String   @id @default(uuid())
@@ -262,7 +340,8 @@ model XAuthToken {
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Legado: `userId` guarda el id de la ORGANIZACIÓN (ver arriba).
+  owner Organization @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Sin unique global sobre xUserId: la validación "esa cuenta de X ya está
   // conectada a otro usuario" se hace en el callback (Fase 2.1), porque con RLS
@@ -293,15 +372,17 @@ model IngestionCursor {
   backfillReachedWindow Boolean   @default(false) @map("backfill_reached_window")
   updatedAt             DateTime  @updatedAt @map("updated_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Legado: `userId` guarda el id de la ORGANIZACIÓN (ver arriba).
+  owner Organization @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("ingestion_cursor")
 }
 
 // --- Tenant: catálogo de categorías ---
 
-// Reemplaza src/config/categories.ts: cada usuario edita el suyo. Se siembra al
-// crear la cuenta (src/lib/seed-tenant.ts) con la plantilla genérica.
+// Reemplaza src/config/categories.ts: cada organización edita el suyo. Se siembra
+// al crear la organización (src/lib/organizations.ts -> seed-tenant.ts) con la
+// plantilla genérica.
 model Category {
   id          String   @id @default(uuid())
   ownerId     String   @map("owner_id")
@@ -314,7 +395,7 @@ model Category {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
   @@unique([ownerId, name])
   @@index([ownerId, position])
@@ -418,7 +499,7 @@ model LikedItem {
   vitality   Float?
   vitalityAt DateTime? @map("vitality_at")
 
-  owner        User                   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner        Organization           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   customFields LikedItemCustomField[]
   linksAsA     SemanticLink[]         @relation("SemanticLinkA")
   linksAsB     SemanticLink[]         @relation("SemanticLinkB")
@@ -445,9 +526,9 @@ model SemanticLink {
   itemBId String @map("item_b_id")
   score   Float
 
-  owner User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  itemA LikedItem @relation("SemanticLinkA", fields: [itemAId], references: [id], onDelete: Cascade)
-  itemB LikedItem @relation("SemanticLinkB", fields: [itemBId], references: [id], onDelete: Cascade)
+  owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  itemA LikedItem    @relation("SemanticLinkA", fields: [itemAId], references: [id], onDelete: Cascade)
+  itemB LikedItem    @relation("SemanticLinkB", fields: [itemBId], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -495,10 +576,10 @@ model SemanticCluster {
   // demasiados para mostrarlos sueltos (PLAN Horizontes, 2026-08-23). Se recalcula
   // entero en cada corrida del grafo — no tiene linaje propio, a diferencia de
   // SemanticCluster.
-  macroClusterId String?      @map("macro_cluster_id")
+  macroClusterId String?       @map("macro_cluster_id")
   macroCluster   MacroCluster? @relation(fields: [macroClusterId], references: [id], onDelete: SetNull)
 
-  owner     User                   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner     Organization           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   items     LikedItem[]
   snapshots GraphSnapshotCluster[]
 
@@ -523,7 +604,7 @@ model MacroCluster {
   // mezclar horizontes distintos en un macro-tema no tendría sentido para leerlo.
   horizon String
 
-  owner    User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner    Organization      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   clusters SemanticCluster[]
 
   createdAt DateTime @default(now()) @map("created_at")
@@ -545,7 +626,7 @@ model GraphSnapshot {
   clustersDead  Int      @map("clusters_dead")
   orphans       Int
 
-  owner    User                   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner    Organization           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   clusters GraphSnapshotCluster[]
   members  GraphSnapshotMember[]
 
@@ -571,7 +652,7 @@ model GraphSnapshotCluster {
   horizon          String?
   horizonSuggested String? @map("horizon_suggested")
 
-  owner    User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner    Organization    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   snapshot GraphSnapshot   @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
   cluster  SemanticCluster @relation(fields: [clusterId], references: [id], onDelete: Cascade)
 
@@ -589,7 +670,7 @@ model GraphSnapshotMember {
   clusterId  String? @map("cluster_id")
   vitality   Float
 
-  owner    User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner    Organization  @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   snapshot GraphSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
 
   @@id([snapshotId, itemId])
@@ -605,7 +686,7 @@ model CustomFieldDefinition {
   position  Int      @default(0)
   createdAt DateTime @default(now()) @map("created_at")
 
-  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
   @@unique([ownerId, fieldKey])
   @@map("custom_field_definitions")
@@ -622,7 +703,7 @@ model LikedItemCustomField {
   fieldValue  String?   @map("field_value")
   createdAt   DateTime  @default(now()) @map("created_at")
 
-  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
   @@unique([likedItemId, fieldKey])
   @@index([ownerId])
@@ -638,7 +719,7 @@ model PromptSetting {
   value     String
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
   @@id([ownerId, key])
   @@map("prompt_settings")

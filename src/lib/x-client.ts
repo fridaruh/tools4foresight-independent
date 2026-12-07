@@ -4,7 +4,8 @@ import { withOwner } from "@/lib/tenant-db";
 
 const REFRESH_MARGIN_MS = 60_000; // refrescar si expira en menos de 1 min
 
-// Un token por usuario: x_auth_tokens tiene user_id unico. El userId es obligatorio
+// LEGADO X: `userId` aquí es el id de la ORGANIZACION (ownerId); la columna conserva el nombre.
+// Un token por org: x_auth_tokens tiene user_id unico. El userId es obligatorio
 // a proposito — no existe "la" cuenta de X de la app, existe la de cada tenant.
 //
 // Refresh con lock optimista: si dos jobs del mismo tenant corren a la vez y

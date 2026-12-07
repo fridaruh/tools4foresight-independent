@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireUserApi } from "@/lib/require-user";
+import { requireOrgAdminApi } from "@/lib/require-user";
 import { withOwner } from "@/lib/tenant-db";
 
 /**
@@ -9,17 +9,18 @@ import { withOwner } from "@/lib/tenant-db";
  * NO borra los liked_items ya ingestados (para que no pierda el trabajo hecho).
  */
 export async function DELETE() {
-  const userOrResponse = await requireUserApi();
+  const userOrResponse = await requireOrgAdminApi();
   if (userOrResponse instanceof NextResponse) {
     return userOrResponse;
   }
 
-  const { userId } = userOrResponse;
+  // El valor de `userId` en las tablas legado de X es el id de la organización.
+  const { orgId } = userOrResponse;
 
   try {
-    await withOwner(userId, async (tx) => {
+    await withOwner(orgId, async (tx) => {
       await tx.xAuthToken.deleteMany({
-        where: { userId },
+        where: { userId: orgId },
       });
     });
 

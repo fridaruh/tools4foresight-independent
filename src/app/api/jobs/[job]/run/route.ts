@@ -9,7 +9,7 @@ import { JOB_NAMES, type JobName } from "@/lib/jobs/types";
 export const maxDuration = 300;
 
 /**
- * `POST /api/jobs/<job>/run?owner=<userId>` — una corrida, un tenant.
+ * `POST /api/jobs/<job>/run?owner=<orgId>` — una corrida, un tenant.
  *
  * Dos formas de entrar (ver `resolveJobRequest`):
  *   - el dispatcher, con `Authorization: Bearer <CRON_SECRET>` y `?owner=`;

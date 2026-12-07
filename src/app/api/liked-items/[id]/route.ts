@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { normalizePestel } from "@/config/pestel";
-import { requireUserApi } from "@/lib/require-user";
+import { requireUserApi, requireOrgAdminApi } from "@/lib/require-user";
 import { isPublishable, isPublishStatus } from "@/lib/publish";
 import { withOwner } from "@/lib/tenant-db";
 
@@ -22,7 +22,7 @@ type Body = {
 /**
  * Editar un item propio.
  *
- * Todo pasa por `withOwner(userId)` y todo `where` lleva `ownerId`: un id de
+ * Todo pasa por `withOwner(orgId)` y todo `where` lleva `ownerId`: un id de
  * otro tenant no se edita, se responde 404 (no 403 — un 403 confirmaría que el
  * item existe).
  *
@@ -33,10 +33,10 @@ type Body = {
  * botón "recalcular ahora" (`POST /api/jobs/graph/now`).
  */
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
-  const ownerId = user.userId;
+  const ownerId = user.orgId;
   const { id } = await params;
   const body = (await request.json()) as Body;
 
@@ -133,7 +133,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     // Debounce del grafo: publicar o despublicar solo ensucia la marca.
     if (changesPublishStatus) {
       await tx.userQuota.updateMany({
-        where: { userId: ownerId },
+        where: { ownerId },
         data: { graphDirtyAt: new Date() },
       });
     }
@@ -161,9 +161,14 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   if (user instanceof NextResponse) return user;
 
   const { id } = await params;
-  const item = await withOwner(user.userId, (tx) =>
+  const item = await withOwner(user.orgId, (tx) =>
     tx.likedItem.findFirst({
-      where: { id, ownerId: user.userId },
+      where: {
+        id,
+        ownerId: user.orgId,
+        // Un member solo ve señales publicadas; las demás responden 404.
+        ...(user.orgRole === "member" ? { publishStatus: "published" } : {}),
+      },
       include: { customFields: true },
     }),
   );
@@ -180,10 +185,10 @@ export async function DELETE(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
-  const ownerId = user.userId;
+  const ownerId = user.orgId;
   const { id } = await params;
 
   const deleted = await withOwner(ownerId, async (tx) => {
@@ -191,7 +196,7 @@ export async function DELETE(
     if (removed.count === 0) return 0;
     // Borrar una señal publicada cambia el grafo tanto como despublicarla.
     await tx.userQuota.updateMany({
-      where: { userId: ownerId },
+      where: { ownerId },
       data: { graphDirtyAt: new Date() },
     });
     return removed.count;

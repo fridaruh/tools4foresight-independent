@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireUserApi } from "@/lib/require-user";
+import { requireUserApi, requireOrgAdminApi } from "@/lib/require-user";
 import { withOwner } from "@/lib/tenant-db";
 import { getPromptOverrides, isPromptKey, PROMPT_DEFAULTS } from "@/lib/analysis-prompts";
 
@@ -11,7 +11,7 @@ export async function GET() {
   const user = await requireUserApi();
   if (user instanceof NextResponse) return user;
 
-  const overrides = await withOwner(user.userId, (tx) => getPromptOverrides(tx, user.userId));
+  const overrides = await withOwner(user.orgId, (tx) => getPromptOverrides(tx, user.orgId));
   return NextResponse.json({
     prompts: {
       tldr: { value: overrides.tldr, default: PROMPT_DEFAULTS.tldr },
@@ -23,7 +23,7 @@ export async function GET() {
 
 /** Upsert de un override. Un texto en blanco se trata como "restaurar" (mismo efecto que DELETE). */
 export async function PUT(request: NextRequest) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
   const body = (await request.json().catch(() => null)) as { key?: unknown; value?: unknown } | null;
@@ -37,17 +37,17 @@ export async function PUT(request: NextRequest) {
   }
 
   if (value.trim() === "") {
-    await withOwner(user.userId, (tx) =>
-      tx.promptSetting.deleteMany({ where: { ownerId: user.userId, key } }),
+    await withOwner(user.orgId, (tx) =>
+      tx.promptSetting.deleteMany({ where: { ownerId: user.orgId, key } }),
     );
     return NextResponse.json({ ok: true, value: null });
   }
 
-  await withOwner(user.userId, (tx) =>
+  await withOwner(user.orgId, (tx) =>
     tx.promptSetting.upsert({
-      where: { ownerId_key: { ownerId: user.userId, key } },
+      where: { ownerId_key: { ownerId: user.orgId, key } },
       update: { value },
-      create: { ownerId: user.userId, key, value },
+      create: { ownerId: user.orgId, key, value },
     }),
   );
   return NextResponse.json({ ok: true, value });
@@ -55,7 +55,7 @@ export async function PUT(request: NextRequest) {
 
 /** Restaura el default: borra el override guardado para `key`. */
 export async function DELETE(request: NextRequest) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
   const key = request.nextUrl.searchParams.get("key");
@@ -63,8 +63,8 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: "Clave de prompt desconocida" }, { status: 400 });
   }
 
-  await withOwner(user.userId, (tx) =>
-    tx.promptSetting.deleteMany({ where: { ownerId: user.userId, key } }),
+  await withOwner(user.orgId, (tx) =>
+    tx.promptSetting.deleteMany({ where: { ownerId: user.orgId, key } }),
   );
   return NextResponse.json({ ok: true, value: null });
 }

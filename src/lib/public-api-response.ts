@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { PublicApiError, requirePublicApiKey } from "@/lib/public-api-auth";
 import { checkPublicRateLimit } from "@/lib/public-rate-limit";
+import type { OrgRole } from "@/lib/organizations";
 
 export const PUBLIC_API_VERSION = "v1";
 
@@ -39,9 +40,11 @@ const CACHE_MAX_AGE: Record<Exclude<CacheProfile, "live">, number> = {
 function cacheControlFor(cache: CacheProfile): string {
   if (cache === "live") return "private, no-store";
   const maxAge = CACHE_MAX_AGE[cache];
-  // `private` y nunca `public`: cada respuesta es el banco de UNA persona. Un CDN
-  // intermedio que compartiera la respuesta de una clave con otra estaría
-  // filtrando el material de un tenant a otro — es el peor fallo posible aquí.
+  // `private` y nunca `public`: cada respuesta es el banco de UNA organización
+  // visto con el ROL de una persona (un member no ve lo que ve un org_admin). Un
+  // CDN intermedio que compartiera la respuesta de una clave con otra estaría
+  // filtrando material entre tenants, o entre roles del mismo tenant. `Vary:
+  // Authorization` (abajo) es lo que separa las entradas de caché por clave.
   return `private, max-age=${maxAge}, stale-while-revalidate=${maxAge * 2}`;
 }
 
@@ -146,15 +149,29 @@ export function fail(
  * la de menor resistencia: `ownerId` está a mano, no hay que llamar a nada, y
  * escribir un query sin dueño requiere ignorarlo activamente.
  */
+export type PublicAuthContext = {
+  /** El tenant (= orgId). Lo único que se le pasa a `withOwner`. */
+  ownerId: string;
+  /** Fila de `api_keys`; lo único que se loguea. */
+  keyId: string;
+  /** La PERSONA dueña de la clave. Nunca es un ownerId. */
+  userId: string;
+  /**
+   * Rol de la persona en la organización. Decide qué señales ve
+   * (src/lib/public-visibility.ts): `member` solo las publicadas.
+   */
+  orgRole: OrgRole;
+};
+
 type PublicApiHandler<Ctx> = (
   request: NextRequest,
   ctx: Ctx,
-  auth: { ownerId: string; keyId: string },
+  auth: PublicAuthContext,
 ) => Promise<NextResponse> | NextResponse;
 
 /**
  * Envuelve un route handler de `/api/public/v1/**`: valida la API key, resuelve el
- * tenant, aplica el rate limit por dueño, y traduce cualquier `PublicApiError` (o
+ * tenant y el rol, aplica el rate limit (por persona y por organización), y traduce cualquier `PublicApiError` (o
  * cualquier otro throw) a la respuesta que corresponde. Ningún route handler
  * individual repite esta plomería.
  *
@@ -194,6 +211,8 @@ export function withPublicApi<Ctx = unknown>(
       const response = await handler(request, ctx, {
         ownerId: authResult.key.ownerId,
         keyId: authResult.key.keyId,
+        userId: authResult.key.userId,
+        orgRole: authResult.key.orgRole,
       });
       for (const [key, value] of Object.entries(rate.headers)) response.headers.set(key, value);
       return response;

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireUserApi } from "@/lib/require-user";
+import { requireUserApi, requireOrgAdminApi } from "@/lib/require-user";
 import { withOwner } from "@/lib/tenant-db";
 import {
   CategoryServiceError,
@@ -28,12 +28,14 @@ export async function GET(request: NextRequest) {
   const user = await requireUserApi();
   if (user instanceof NextResponse) return user;
 
-  const publishedOnly = request.nextUrl.searchParams.get("scope") === "published";
+  // Un member solo ve lo publicado, aunque pida otro scope.
+  const publishedOnly =
+    user.orgRole === "member" || request.nextUrl.searchParams.get("scope") === "published";
 
   const { categories, distribution, uncategorizedCount, proposed } = await withOwner(
-    user.userId,
+    user.orgId,
     async (tx) => {
-      const overview = await getCategoriesOverview(tx, user.userId);
+      const overview = await getCategoriesOverview(tx, user.orgId);
       if (!publishedOnly) return overview;
 
       // El conteo de `options` en scope=published es distinto del de `distribution`
@@ -41,7 +43,7 @@ export async function GET(request: NextRequest) {
       // "cuántos tiene la categoría" con "cuántos publicados tiene".
       const publishedGrouped = await tx.likedItem.groupBy({
         by: ["category"],
-        where: { ownerId: user.userId, publishStatus: "published" },
+        where: { ownerId: user.orgId, publishStatus: "published" },
         _count: { _all: true },
       });
       const countByName = new Map(publishedGrouped.map((row) => [row.category, row._count._all]));
@@ -84,7 +86,7 @@ export async function GET(request: NextRequest) {
  * 409 si el nombre ya existe (único por owner).
  */
 export async function POST(request: NextRequest) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
   const body = (await request.json().catch(() => null)) as
@@ -96,8 +98,8 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const category = await withOwner(user.userId, (tx) =>
-      createCategory(tx, user.userId, {
+    const category = await withOwner(user.orgId, (tx) =>
+      createCategory(tx, user.orgId, {
         name: body.name as string,
         description: typeof body.description === "string" ? body.description : "",
         examples: Array.isArray(body.examples) ? (body.examples as string[]) : [],

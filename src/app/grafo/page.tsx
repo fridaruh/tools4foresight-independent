@@ -5,9 +5,10 @@ import { SemanticGraph, type GraphPayload } from "@/components/SemanticGraph";
 export const dynamic = "force-dynamic";
 
 export default async function GrafoPage() {
-  const { userId } = await requireUserPage();
+  // Ownerid = la organización. La vista ya es solo de señales publicadas para todos los roles.
+  const { orgId } = await requireUserPage();
 
-  const [items, links, clusters, unembedded] = await withOwner(userId, async (tx) => {
+  const [items, links, clusters, unembedded] = await withOwner(orgId, async (tx) => {
     return Promise.all([
       // Solo publicadas (decision de Frida, 2026-08-19): el grafo es sobre la vista
       // curada que ve un miembro, no sobre el catalogo crudo.
@@ -53,7 +54,7 @@ export default async function GrafoPage() {
     })),
     links: links.map((link) => ({ source: link.itemAId, target: link.itemBId, score: link.score })),
     clusters,
-    // Cada usuario es dueño de su grafo y puede ver el conteo operativo.
+    // Conteo operativo de la organización.
     unembedded,
   };
 

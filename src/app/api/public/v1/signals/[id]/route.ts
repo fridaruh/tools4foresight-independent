@@ -2,10 +2,9 @@
  * #4 `GET /api/public/v1/signals/{id}` — ficha completa de una señal del banco.
  *
  * Un id que no existe EN EL BANCO DE QUIEN PREGUNTA devuelve 404, nunca 403.
- * En el origen (single-tenant) esa regla evitaba confirmar que había contenido
- * sin publicar detrás del id, frente a un lector ajeno al acervo. Aquí no hay
- * lectores ajenos ni estado "sin publicar" oculto (el dueño ve su banco entero),
- * pero el mismo 404 sigue siendo obligatorio por una razón distinta: un 403
+ * Dos razones. Una es por rol: para un `member` una señal `pending` no existe
+ * (public-visibility.ts), y un 403 confirmaría que hay material sin publicar
+ * detrás del id. La otra es entre tenants: un 403
  * confirmaría que el id SÍ existe, solo que en el banco de OTRO tenant —y eso es
  * exactamente el tipo de fuga entre bancos que `ownerId` en la lista negra de
  * public-dto.ts existe para evitar. El 404 no distingue "no existe" de "es de
@@ -14,7 +13,8 @@
 import type { NextRequest } from "next/server";
 import { withOwner } from "@/lib/tenant-db";
 import { PublicApiError } from "@/lib/public-api-auth";
-import { handleOptions, ok, withPublicApi } from "@/lib/public-api-response";
+import { handleOptions, ok, withPublicApi, type PublicAuthContext } from "@/lib/public-api-response";
+import { linkVisibilityWhere, withSignalVisibility } from "@/lib/public-visibility";
 import { SIGNAL_DETAIL_SELECT, toSignalDetail } from "@/lib/public-dto";
 
 export const runtime = "nodejs";
@@ -24,7 +24,7 @@ const NOT_FOUND = "No existe una señal con ese id en tu banco.";
 async function handler(
   request: NextRequest,
   ctx: { params: Promise<{ id: string }> },
-  { ownerId }: { ownerId: string; keyId: string },
+  { ownerId, orgRole }: PublicAuthContext,
 ) {
   // Next 16: `params` es una Promise.
   const { id } = await ctx.params;
@@ -33,19 +33,22 @@ async function handler(
   // pura (sin LLM/HTTP de por medio, CLAUDE.md §2) y el segundo query depende de
   // que el primero haya confirmado que la señal es de este tenant.
   const result = await withOwner(ownerId, async (tx) => {
+    // Visibilidad por rol: para un `member` una señal `pending` no existe, así
+    // que cae en el mismo 404 que un id inexistente o de otro tenant.
     const item = await tx.likedItem.findFirst({
-      where: { id },
+      where: withSignalVisibility({ orgRole }, { id }),
       select: SIGNAL_DETAIL_SELECT,
     });
     if (!item) return null;
 
-    // Vecinos: aristas de `semantic_links` con un extremo en esta señal. El job
-    // de grafo solo las crea entre señales publicadas (ver public-dto.ts), y el
-    // otro extremo ya quedó acotado a este tenant por RLS —a diferencia del
-    // origen, aquí no hace falta volver a exigir "publicado" en el `where`: no
-    // hay lector ajeno al que ocultarle un vecino sin publicar.
+    // Vecinos: aristas de `semantic_links` con un extremo en esta señal. RLS
+    // acota ambos extremos al tenant; `linkVisibilityWhere` acota además ambos
+    // extremos a lo que el rol puede ver. No basta con "el job de grafo solo
+    // enlaza publicadas": una señal que volvió a `pending` conserva sus aristas
+    // hasta la siguiente corrida, y un member no debe contarla. Mismo criterio
+    // que `/signals/{id}/neighbors`, para que el conteo cuadre con la lista.
     const neighborCount = await tx.semanticLink.count({
-      where: { OR: [{ itemAId: id }, { itemBId: id }] },
+      where: { AND: [{ OR: [{ itemAId: id }, { itemBId: id }] }, linkVisibilityWhere({ orgRole })] },
     });
 
     return { item, neighborCount };

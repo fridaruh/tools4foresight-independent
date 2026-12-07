@@ -6,7 +6,7 @@
  * sin temas es información —"no hay nada consolidado todavía"—, no una ausencia.
  */
 import type { NextRequest } from "next/server";
-import { handleOptions, ok, withPublicApi } from "@/lib/public-api-response";
+import { handleOptions, ok, withPublicApi, type PublicAuthContext } from "@/lib/public-api-response";
 import { withOwner } from "@/lib/tenant-db";
 import { HORIZONS } from "@/lib/horizons";
 import { toHorizon } from "@/lib/public-dto";
@@ -17,7 +17,7 @@ export const runtime = "nodejs";
 async function handler(
   request: NextRequest,
   _ctx: unknown,
-  { ownerId }: { ownerId: string; keyId: string },
+  { ownerId, orgRole }: PublicAuthContext,
 ) {
   // `horizonCounts`/`macroThemesByHorizon` reciben un `tx` y no abren su propia
   // transacción (contrato de public-horizons.ts): las dos van dentro de la MISMA
@@ -25,7 +25,7 @@ async function handler(
   // conexiones del pooler de Neon para armar una sola respuesta.
   const { counts, macros } = await withOwner(ownerId, async (tx) => {
     const [counts, macros] = await Promise.all([
-      horizonCounts(tx, ownerId),
+      horizonCounts(tx, ownerId, { orgRole }),
       macroThemesByHorizon(tx, ownerId, false),
     ]);
     return { counts, macros };

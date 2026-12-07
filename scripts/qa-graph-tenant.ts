@@ -38,7 +38,7 @@ process.env.GRAPH_HALF_LIFE_DAYS = "30";
 
 import { prisma } from "../src/lib/prisma";
 import { withOwner, withPlatformBypass } from "../src/lib/tenant-db";
-import { seedTenant } from "../src/lib/seed-tenant";
+import { QaFixtures } from "./qa-helpers/orgs";
 import type { JobContext } from "../src/lib/jobs/types";
 
 const EMBED_DIMS = 1536;
@@ -95,22 +95,6 @@ async function startOllamaMock(): Promise<{ server: Server; calls: () => number 
 // ---------------------------------------------------------------------------
 // Siembra
 // ---------------------------------------------------------------------------
-
-async function makeUser(label: string): Promise<string> {
-  const id = randomUUID();
-  await withPlatformBypass((tx) =>
-    tx.user.create({
-      data: {
-        id,
-        name: `QA ${label}`,
-        email: `qa-graph-${label}-${id}@tools4foresight.test`,
-        role: "user",
-      },
-    }),
-  );
-  await seedTenant(id);
-  return id;
-}
 
 /**
  * Vector de 1536 dims: el grupo 0 llena la primera mitad, el grupo 1 la segunda.
@@ -189,7 +173,7 @@ async function readTenant(ownerId: string): Promise<TenantSnapshot> {
     });
     const snapshots = await tx.graphSnapshot.count({ where: { ownerId } });
     const quota = await tx.userQuota.findFirst({
-      where: { userId: ownerId },
+      where: { ownerId },
       select: { graphDirtyAt: true },
     });
     return {
@@ -224,23 +208,26 @@ async function main() {
   const { runGraph } = await import("../src/lib/jobs/graph");
   const { runEmbed } = await import("../src/lib/jobs/embed");
 
-  const userA = await makeUser("a");
-  const userB = await makeUser("b");
+  const fx = new QaFixtures("graph");
 
   try {
-    await seedPublishedItems(userA, "a");
-    await seedPublishedItems(userB, "b");
+    // Los tenants son organizaciones: `orgA`/`orgB` son el ownerId de todo.
+    const orgA = (await fx.createOrg("a")).orgId;
+    const orgB = (await fx.createOrg("b")).orgId;
+
+    await seedPublishedItems(orgA, "a");
+    await seedPublishedItems(orgB, "b");
 
     // Marcamos los dos tenants como sucios: runGraph tiene que limpiar SOLO el suyo.
     await withPlatformBypass((tx) =>
       tx.userQuota.updateMany({
-        where: { userId: { in: [userA, userB] } },
+        where: { ownerId: { in: [orgA, orgB] } },
         data: { graphDirtyAt: new Date() },
       }),
     );
 
     // ── 1. runGraph para A ───────────────────────────────────────────────────
-    const resultA = await runGraph(ctxFor(userA));
+    const resultA = await runGraph(ctxFor(orgA));
     check("runGraph(A) devolvió ok", resultA.ok === true, resultA.error ?? "");
     check(
       "runGraph(A) reporta 6 nodos y 2 temas",
@@ -248,8 +235,8 @@ async function main() {
       `processed=${resultA.processed} clusters=${resultA.details?.clusters}`,
     );
 
-    const a1 = await readTenant(userA);
-    const b1 = await readTenant(userB);
+    const a1 = await readTenant(orgA);
+    const b1 = await readTenant(orgB);
 
     check("A tiene semantic_links > 0", a1.links > 0, `tiene ${a1.links}`);
     check("A tiene exactamente 2 temas", a1.clusters === 2, `tiene ${a1.clusters}`);
@@ -267,11 +254,11 @@ async function main() {
     );
 
     // ── 2. runGraph para B no toca A ─────────────────────────────────────────
-    const resultB = await runGraph(ctxFor(userB));
+    const resultB = await runGraph(ctxFor(orgB));
     check("runGraph(B) devolvió ok", resultB.ok === true, resultB.error ?? "");
 
-    const a2 = await readTenant(userA);
-    const b2 = await readTenant(userB);
+    const a2 = await readTenant(orgA);
+    const b2 = await readTenant(orgB);
 
     check("B tiene semantic_links > 0 tras su corrida", b2.links > 0, `tiene ${b2.links}`);
     check("B tiene exactamente 2 temas", b2.clusters === 2, `tiene ${b2.clusters}`);
@@ -304,9 +291,9 @@ async function main() {
     const savedKey = process.env.OPENAI_API_KEY;
     delete process.env.OPENAI_API_KEY;
 
-    const usageBefore = await withOwner(userA, (tx) => tx.usageEvent.count({ where: { userId: userA } }));
-    const embedResult = await runEmbed(ctxFor(userA));
-    const usageAfter = await withOwner(userA, (tx) => tx.usageEvent.count({ where: { userId: userA } }));
+    const usageBefore = await withOwner(orgA, (tx) => tx.usageEvent.count({ where: { ownerId: orgA } }));
+    const embedResult = await runEmbed(ctxFor(orgA));
+    const usageAfter = await withOwner(orgA, (tx) => tx.usageEvent.count({ where: { ownerId: orgA } }));
 
     if (savedKey !== undefined) process.env.OPENAI_API_KEY = savedKey;
 
@@ -323,8 +310,7 @@ async function main() {
       `antes ${usageBefore}, ahora ${usageAfter}`,
     );
   } finally {
-    await withPlatformBypass((tx) => tx.user.deleteMany({ where: { id: { in: [userA, userB] } } }));
-    console.log("\n[cleanup] usuarios de prueba borrados");
+    await fx.cleanup();
     await new Promise<void>((resolve) => mock.server.close(() => resolve()));
     await prisma.$disconnect();
   }

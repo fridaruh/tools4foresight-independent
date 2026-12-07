@@ -3,7 +3,9 @@
  * Rotación de `TOKEN_ENCRYPTION_KEY` (PLAN Fase 5, tarea 5.4).
  *
  * Re-cifra TODO lo que guarda secretos por tenant:
- *   - `x_auth_tokens.access_token` y `.refresh_token` (OAuth de X)
+ *   - `x_auth_tokens.access_token` y `.refresh_token` (OAuth de X). Una fila por
+ *     tenant = por ORGANIZACIÓN: su columna `user_id` (legado) guarda el id de la
+ *     org desde la Fase 1. Este script no filtra por dueño, así que no le afecta.
  *
  * Cómo se usa (el orden importa: si se promueve la clave antes de re-cifrar,
  * los tokens quedan ilegibles y todo el mundo tiene que reconectar X):

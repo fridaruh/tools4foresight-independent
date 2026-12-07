@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireUserApi } from "@/lib/require-user";
+import { requireOrgAdminApi } from "@/lib/require-user";
 import { withOwner } from "@/lib/tenant-db";
 import { CategoryServiceError, deleteCategory, updateCategory } from "@/lib/category-service";
 
@@ -16,7 +16,7 @@ type PatchBody = {
  * Todo dentro de `withOwner`; un id de otro tenant no se edita, 404 (no 403).
  */
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
   const { id } = await params;
@@ -33,8 +33,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (typeof body.isFallback === "boolean") patch.isFallback = body.isFallback;
 
   try {
-    const category = await withOwner(user.userId, (tx) =>
-      updateCategory(tx, user.userId, id, patch),
+    const category = await withOwner(user.orgId, (tx) =>
+      updateCategory(tx, user.orgId, id, patch),
     );
     return NextResponse.json({ category });
   } catch (error) {
@@ -54,13 +54,13 @@ export async function DELETE(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
   const { id } = await params;
 
   try {
-    await withOwner(user.userId, (tx) => deleteCategory(tx, user.userId, id));
+    await withOwner(user.orgId, (tx) => deleteCategory(tx, user.orgId, id));
     return NextResponse.json({ ok: true });
   } catch (error) {
     if (error instanceof CategoryServiceError) {

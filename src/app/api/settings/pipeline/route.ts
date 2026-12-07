@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireUserApi } from "@/lib/require-user";
+import { requireOrgAdminApi } from "@/lib/require-user";
 import { withOwner } from "@/lib/tenant-db";
 
 /**
@@ -9,7 +9,7 @@ import { withOwner } from "@/lib/tenant-db";
  * botones, pero el cron nocturno lo salta.
  */
 export async function PATCH(request: NextRequest) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
   const body = (await request.json().catch(() => null)) as { pipelineEnabled?: boolean } | null;
@@ -17,9 +17,9 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "Falta pipelineEnabled" }, { status: 400 });
   }
 
-  const updated = await withOwner(user.userId, (tx) =>
+  const updated = await withOwner(user.orgId, (tx) =>
     tx.userQuota.updateMany({
-      where: { userId: user.userId },
+      where: { ownerId: user.orgId },
       data: { pipelineEnabled: body.pipelineEnabled },
     }),
   );

@@ -21,7 +21,8 @@ import type { NextRequest } from "next/server";
 import type { Prisma } from "@/generated/prisma/client";
 import { withOwner } from "@/lib/tenant-db";
 import { PublicApiError } from "@/lib/public-api-auth";
-import { handleOptions, ok, withPublicApi } from "@/lib/public-api-response";
+import { handleOptions, ok, withPublicApi, type PublicAuthContext } from "@/lib/public-api-response";
+import { withSignalVisibility } from "@/lib/public-visibility";
 import { parseLimit } from "@/lib/public-cursor";
 import { GRAPH_EDGE_SELECT, GRAPH_NODE_SELECT, toGraphEdge, toGraphNode } from "@/lib/public-dto";
 import { isHorizon } from "@/lib/horizons";
@@ -53,7 +54,7 @@ function parseMinVitality(raw: string | null): number | null {
 async function handler(
   request: NextRequest,
   _ctx: unknown,
-  { ownerId }: { ownerId: string; keyId: string },
+  { ownerId, orgRole }: PublicAuthContext,
 ) {
   const params = request.nextUrl.searchParams;
   const rawHorizon = params.get("horizon");
@@ -71,12 +72,20 @@ async function handler(
     // `pending` nunca tiene `embeddedAt` (PLAN_MCP §0.2 — aquí no existe ese
     // filtro como cláusula fija, pero el efecto de fondo sigue siendo el mismo
     // para este endpoint en particular, por cómo funciona el pipeline).
-    const nodeWhere: Prisma.LikedItemWhereInput = {
-      ownerId,
-      embeddedAt: { not: null },
-      ...(rawHorizon ? { cluster: { horizon: rawHorizon } } : {}),
-      ...(minVitality !== null ? { vitality: { gte: minVitality } } : {}),
-    };
+    // Nodos con la visibilidad del ROL (public-visibility.ts): `embeddedAt` no
+    // implica publicada (una señal puede volver a `pending` y conservar su
+    // embedding), así que sin esto un `member` vería pendientes como nodos.
+    // Las aristas se acotan después a pares de nodos ya devueltos, así que
+    // heredan el filtro sin repetirlo.
+    const nodeWhere: Prisma.LikedItemWhereInput = withSignalVisibility(
+      { orgRole },
+      {
+        ownerId,
+        embeddedAt: { not: null },
+        ...(rawHorizon ? { cluster: { horizon: rawHorizon } } : {}),
+        ...(minVitality !== null ? { vitality: { gte: minVitality } } : {}),
+      },
+    );
 
     const [totalNodes, nodeRows] = await Promise.all([
       tx.likedItem.count({ where: nodeWhere }),

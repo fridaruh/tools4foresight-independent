@@ -3,7 +3,8 @@
  *
  *   npm run qa:cats
  *
- * Crea un tenant con `seedTenant` (catálogo de plantilla: AI News, ..., Movies,
+ * Crea un tenant (una organización, con `createOrganization`, que siembra el
+ * catálogo de plantilla: AI News, ..., Movies,
  * Otros con `isFallback`), le mete 4 `liked_items` (2 "AI News" + 1 "Otros",
  * las tres `category_source = 'auto'`, más 1 "AI News" `category_source =
  * 'manual'`) y ejercita las funciones puras de `src/lib/category-service.ts`
@@ -19,14 +20,14 @@
  *      conserva la suya.
  *   5. setFallback en otra categoría: solo esa queda `isFallback`.
  *
- * Al final borra el usuario de prueba (cascade se lleva categories/liked_items)
- * y cierra la conexión.
+ * Al final borra la organización de prueba (cascade se lleva categories/liked_items)
+ * y su persona admin, y cierra la conexión.
  */
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import { prisma } from "../src/lib/prisma";
-import { withOwner, withPlatformBypass } from "../src/lib/tenant-db";
-import { seedTenant } from "../src/lib/seed-tenant";
+import { withOwner } from "../src/lib/tenant-db";
+import { QaFixtures } from "./qa-helpers/orgs";
 import {
   CategoryServiceError,
   deleteCategory,
@@ -46,26 +47,12 @@ function check(name: string, ok: boolean, detail = "") {
   }
 }
 
-async function makeUser(): Promise<string> {
-  const id = randomUUID();
-  await withPlatformBypass((tx) =>
-    tx.user.create({
-      data: {
-        id,
-        name: "QA categories",
-        email: `qa-categories-${id}@tools4foresight.test`,
-        role: "user",
-      },
-    }),
-  );
-  await seedTenant(id);
-  return id;
-}
-
 async function main() {
-  const ownerId = await makeUser();
+  const fx = new QaFixtures("categories");
 
   try {
+    const { orgId: ownerId } = await fx.createOrg("cats");
+
     // --- Fixtures: 4 liked_items -------------------------------------------
     await withOwner(ownerId, async (tx) => {
       await tx.likedItem.create({
@@ -225,8 +212,7 @@ async function main() {
       );
     }
   } finally {
-    await withPlatformBypass((tx) => tx.user.deleteMany({ where: { id: ownerId } }));
-    console.log("\n[cleanup] usuario de prueba borrado");
+    await fx.cleanup();
     await prisma.$disconnect();
   }
 

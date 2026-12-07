@@ -7,18 +7,17 @@
  * tuvo señales" cuando la verdad es "este tema ya no está vivo". Por eso, cuando
  * el tema está muerto, la membresía sale de `lastMemberIds`.
  *
- * Sin filtro de publicación: el origen acotaba siempre a `PUBLISHED_ONLY` porque
- * servía el acervo a lectores ajenos; aquí el dueño ve su banco completo
- * (PLAN_MCP §0.2), así que la lista incluye señales `pending` y `published` por
- * igual. Un id que no resuelve a un tema DE ESTE TENANT es 404 (ver
+ * Visibilidad por rol (public-visibility.ts): un `org_admin` ve las señales
+ * `pending` y `published` por igual; un `member`, solo las publicadas. Un id que no resuelve a un tema DE ESTE TENANT es 404 (ver
  * themes/[id]/route.ts para el razonamiento completo del 404-nunca-403).
  */
 import type { NextRequest } from "next/server";
 import type { Prisma } from "@/generated/prisma/client";
 import { withOwner } from "@/lib/tenant-db";
 import { PublicApiError } from "@/lib/public-api-auth";
-import { handleOptions, ok, withPublicApi } from "@/lib/public-api-response";
-import { decodeCursor, encodeCursor, parseLimit } from "@/lib/public-cursor";
+import { handleOptions, ok, withPublicApi, type PublicAuthContext } from "@/lib/public-api-response";
+import { assertCursorRowVisible, decodeCursor, encodeCursor, parseLimit } from "@/lib/public-cursor";
+import { withSignalVisibility } from "@/lib/public-visibility";
 import { SIGNAL_SUMMARY_SELECT, toSignalSummary } from "@/lib/public-dto";
 
 // Prisma con @prisma/adapter-pg no corre en edge. Obligatorio en toda la API pública.
@@ -37,7 +36,7 @@ function parseSort(raw: string | null): SortKey {
 async function handler(
   request: NextRequest,
   ctx: { params: Promise<{ id: string }> },
-  { ownerId }: { ownerId: string; keyId: string },
+  { ownerId, orgRole }: PublicAuthContext,
 ) {
   // Next 16: `params` es una Promise.
   const { id } = await ctx.params;
@@ -61,9 +60,16 @@ async function handler(
     });
     if (!cluster) return null;
 
-    // Vivo -> la relación actual. Fósil -> la última membresía conocida.
-    const where: Prisma.LikedItemWhereInput =
-      cluster.status === "dead" ? { id: { in: cluster.lastMemberIds } } : { clusterId: cluster.id };
+    // Vivo -> la relación actual. Fósil -> la última membresía conocida. Encima,
+    // la visibilidad por rol: un `member` solo ve las publicadas. Hace falta en
+    // los dos casos — `lastMemberIds` y `clusterId` reflejan la última corrida
+    // del grafo, y una señal pudo volver a `pending` después.
+    const where: Prisma.LikedItemWhereInput = withSignalVisibility(
+      { orgRole },
+      cluster.status === "dead" ? { id: { in: cluster.lastMemberIds } } : { clusterId: cluster.id },
+    );
+
+    if (cursor) await assertCursorRowVisible(tx, cursor.id, { orgRole });
 
     const [rows, total] = await Promise.all([
       tx.likedItem.findMany({

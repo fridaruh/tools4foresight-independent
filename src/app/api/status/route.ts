@@ -9,7 +9,7 @@ import { isXCreditsDepleted } from "@/lib/platform-flags";
  *
  * Antes esto leía `findFirst()` sin owner: con una sola cuenta daba igual, con N
  * tenants devolvía el estado de un desconocido. Ahora todo va por
- * `withOwner(userId)` y lo único global que sale de aquí es
+ * `withOwner(orgId)` y lo único global que sale de aquí es
  * `xCreditsDepleted`, que efectivamente es de la plataforma: la X App es una y
  * la comparten todos (PLAN §0).
  */
@@ -17,7 +17,7 @@ export async function GET() {
   const user = await requireUserApi();
   if (user instanceof NextResponse) return user;
 
-  const ownerId = user.userId;
+  const ownerId = user.orgId;
 
   const [tenant, xCreditsDepleted] = await Promise.all([
     withOwner(ownerId, async (tx) => {
@@ -36,8 +36,10 @@ export async function GET() {
             backfillReachedWindow: true,
           },
         }),
-        tx.userQuota.findFirst({ where: { userId: ownerId } }),
-        tx.likedItem.count({ where: { ownerId } }),
+        tx.userQuota.findFirst({ where: { ownerId } }),
+        tx.likedItem.count({
+          where: { ownerId, ...(user.orgRole === "member" ? { publishStatus: "published" } : {}) },
+        }),
         tx.jobRun.findMany({
           where: { ownerId },
           orderBy: { createdAt: "desc" },

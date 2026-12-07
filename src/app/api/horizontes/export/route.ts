@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: `kind debe ser uno de ${KINDS.join(", ")}` }, { status: 400 });
   }
 
-  const rows = await withOwner(user.userId, async (tx) => {
+  const rows = await withOwner(user.orgId, async (tx) => {
     return kind === "temas" ? temas(tx) : kind === "senales" ? senales(tx) : historial(tx);
   });
 

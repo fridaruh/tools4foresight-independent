@@ -532,7 +532,7 @@ export async function refreshGraph(ownerId: string, trigger: GraphTrigger): Prom
 
       // El grafo de este tenant ya está al día: se apaga la marca de sucio que
       // pusieron el job de embeddings o el PATCH de publicar (PLAN §3.10).
-      await tx.userQuota.updateMany({ where: { userId: ownerId }, data: { graphDirtyAt: null } });
+      await tx.userQuota.updateMany({ where: { ownerId }, data: { graphDirtyAt: null } });
 
       return {
         snapshotId: snap.id,

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireUserApi } from "@/lib/require-user";
+import { requireOrgAdminApi } from "@/lib/require-user";
 import { withOwner } from "@/lib/tenant-db";
 import { isHorizon } from "@/lib/horizons";
 
@@ -11,7 +11,7 @@ type Body = {
 // Mismo patron que categorySource: fijar a mano congela el valor y el job deja
 // de pisarlo; mandar null devuelve el control a la heuristica.
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
   const { id } = await params;
@@ -21,15 +21,15 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     return NextResponse.json({ error: "horizon inválido" }, { status: 400 });
   }
 
-  const result = await withOwner(user.userId, async (tx) => {
+  const result = await withOwner(user.orgId, async (tx) => {
     const existing = await tx.semanticCluster.findFirst({
-      where: { id, ownerId: user.userId },
+      where: { id, ownerId: user.orgId },
       select: { horizonSuggested: true },
     });
     if (!existing) return null;
 
     await tx.semanticCluster.updateMany({
-      where: { id, ownerId: user.userId },
+      where: { id, ownerId: user.orgId },
       data:
         body.horizon === null
           ? { horizon: existing.horizonSuggested, horizonSource: "auto" }
@@ -38,7 +38,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     // Obtener el cluster actualizado
     return tx.semanticCluster.findFirst({
-      where: { id, ownerId: user.userId },
+      where: { id, ownerId: user.orgId },
       select: { id: true, horizon: true, horizonSuggested: true, horizonSource: true },
     });
   });

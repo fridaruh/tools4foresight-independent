@@ -5,7 +5,6 @@ import { magicLink } from "better-auth/plugins/magic-link";
 import { Resend } from "resend";
 import { prisma } from "@/lib/prisma";
 import { magicLinkEmail } from "@/lib/magic-link-email";
-import { seedTenant } from "@/lib/seed-tenant";
 import { emailFrom } from "@/lib/email-from";
 
 // Instanciar Resend solo al mandar el email, no al cargar el modulo: este archivo
@@ -17,9 +16,16 @@ function getResend(): Resend {
 }
 
 // Signup abierto: verificar el magic link (o registrarse con contraseña) de un
-// email desconocido crea la cuenta con role "user" — dueño de su propio banco de
-// señales. `input: false` impide que el cliente mande `role`, así que nadie se
-// auto-asigna "platform_admin".
+// email desconocido crea la cuenta con role "user". Desde la Fase 1 de
+// Organizaciones eso crea solo a la PERSONA, sin banco: el banco es de una
+// organización, las organizaciones las crea la platform admin
+// (src/lib/organizations.ts -> createOrganization) y una persona sin membresía
+// no ve ningún banco (los guards de require-user.ts la mandan a
+// NO_ORGANIZATION_PATH). `input: false` impide que el cliente mande `role`, así
+// que nadie se auto-asigna "platform_admin".
+//
+// Organizaciones: tablas Prisma propias, NO el plugin `organization` de
+// better-auth — la justificación está en la cabecera de src/lib/organizations.ts.
 const MAGIC_LINK_EXPIRY_MINUTES = 10;
 
 export const auth = betterAuth({
@@ -44,23 +50,6 @@ export const auth = betterAuth({
         required: true,
         defaultValue: "user",
         input: false,
-      },
-    },
-  },
-  databaseHooks: {
-    user: {
-      create: {
-        // Cada usuario es un tenant: en cuanto existe la fila en `users` le
-        // sembramos su cuota y su catálogo de categorías. Si el seed falla, el
-        // registro NO se cae: la cuenta ya está creada y el seed es idempotente,
-        // así que se puede reintentar; tumbar el signup por esto sería peor.
-        after: async (user) => {
-          try {
-            await seedTenant(user.id);
-          } catch (error) {
-            console.error("[seed-tenant] falló al sembrar el tenant", user.id, error);
-          }
-        },
       },
     },
   },

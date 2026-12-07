@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isRateLimited, requestIp } from "@/lib/rate-limit";
 import { resolveApiKey } from "@/lib/api-keys";
+import type { OrgRole } from "@/lib/organizations";
 import type { ErrorCode } from "@/lib/public-api-response";
 
 /**
@@ -20,13 +21,20 @@ import type { ErrorCode } from "@/lib/public-api-response";
  *
  * `keyId` identifica la FILA de `api_keys`: es lo único que se loguea (la clave
  * cruda nunca sale de este módulo, y el email del dueño tampoco entra a un log).
- * `ownerId` es el tenant: todo lo que el handler lea después pasa por
- * `withOwner(ownerId, …)`, y es también el bucket del rate limit
- * (public-rate-limit.ts).
+ * `ownerId` es el tenant (= `orgId`, la organización de la persona): todo lo que
+ * el handler lea después pasa por `withOwner(ownerId, …)`. `userId` es la persona
+ * dueña de la clave y `orgRole` su rol en la organización: `orgRole` decide qué
+ * señales ve (src/lib/public-visibility.ts — un `member` solo las publicadas), y
+ * `userId` + `orgId` son los dos buckets del rate limit (public-rate-limit.ts).
+ * `userId` nunca se usa como ownerId.
  */
 export type PublicApiKey = {
   keyId: string;
+  /** El tenant. Mismo valor que `orgId`. */
   ownerId: string;
+  userId: string;
+  orgId: string;
+  orgRole: OrgRole;
 };
 
 /**
@@ -96,13 +104,21 @@ export async function requirePublicApiKey(
 
   const resolved = await resolveApiKey(token);
   if (resolved) {
-    return { key: { keyId: resolved.keyId, ownerId: resolved.ownerId } };
+    return {
+      key: {
+        keyId: resolved.keyId,
+        ownerId: resolved.orgId,
+        userId: resolved.userId,
+        orgId: resolved.orgId,
+        orgRole: resolved.orgRole,
+      },
+    };
   }
 
   // Bearer presente pero no resuelve a ninguna clave: solo pasa por fuerza bruta o
   // por una clave vieja/revocada. Aparte del 401, cuenta contra un límite por IP —
-  // no por clave: todavía no tiene una que perder, así que el bucket por dueño de
-  // public-rate-limit.ts no aplica aquí.
+  // no por clave: todavía no tiene una que perder, así que los buckets por persona
+  // y por organización de public-rate-limit.ts no aplican aquí.
   if (await isRateLimited(`public-api:${requestIp(request)}`, { windowMs: 60_000, max: 10 })) {
     return errorResponse(
       "rate_limited",

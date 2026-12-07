@@ -13,6 +13,13 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL("/login?from=%2Fconexion", request.url));
   }
 
+  // Conectar X es administrar el banco: solo org_admin. La conexión (y su token)
+  // pertenecen a la organización: en las tablas legado de X, `userId` guarda orgId.
+  if (sessionUser.orgRole !== "org_admin") {
+    return NextResponse.redirect(new URL("/conexion?x_error=no_admin", request.url));
+  }
+  const orgId = sessionUser.orgId;
+
   const searchParams = request.nextUrl.searchParams;
   const error = searchParams.get("error");
   if (error) {
@@ -70,7 +77,7 @@ export async function GET(request: NextRequest) {
   // TODOS los tenants, de ahi el bypass acotado a esta lectura.
   const takenByAnother = await withPlatformBypass((tx) =>
     tx.xAuthToken.findFirst({
-      where: { xUserId, userId: { not: sessionUser.userId } },
+      where: { xUserId, userId: { not: orgId } },
       select: { id: true },
     }),
   );
@@ -78,11 +85,11 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL("/conexion?x_error=cuenta_ya_conectada", request.url));
   }
 
-  await withOwner(sessionUser.userId, async (tx) => {
+  await withOwner(orgId, async (tx) => {
     await tx.xAuthToken.upsert({
-      where: { userId: sessionUser.userId },
+      where: { userId: orgId },
       create: {
-        userId: sessionUser.userId,
+        userId: orgId,
         xUserId,
         xUsername,
         accessToken,
@@ -96,9 +103,9 @@ export async function GET(request: NextRequest) {
     // primera vez que conecta X, así que la primera corrida de ingest-likes ya
     // lo encuentra listo en vez de tener que sembrarlo ella misma.
     await tx.ingestionCursor.upsert({
-      where: { userId: sessionUser.userId },
+      where: { userId: orgId },
       update: {},
-      create: { userId: sessionUser.userId },
+      create: { userId: orgId },
     });
   });
 

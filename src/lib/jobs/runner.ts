@@ -16,6 +16,7 @@
  * entera, un job de 4 minutos tendría una transacción de 4 minutos abierta
  * contra el pooler de Neon (§7.4 del plan).
  */
+import { prisma } from "@/lib/prisma";
 import { withOwner } from "@/lib/tenant-db";
 import { JOBS } from "@/lib/jobs/registry";
 import { sendAdminAlert } from "@/lib/alerts";
@@ -152,22 +153,30 @@ const CONSECUTIVE_FAILURES_THRESHOLD = 5;
  * cumpliendo la condición.
  */
 async function alertOnConsecutiveFailures(ownerId: string, job: JobName): Promise<void> {
-  const { lastRuns, email } = await withOwner(ownerId, async (tx) => {
-    const [lastRuns, user] = await Promise.all([
-      tx.jobRun.findMany({
-        where: { ownerId, job },
-        orderBy: { startedAt: "desc" },
-        take: CONSECUTIVE_FAILURES_THRESHOLD,
-        select: { status: true },
-      }),
-      tx.user.findFirst({ where: { id: ownerId }, select: { email: true } }),
-    ]);
-    return { lastRuns, email: user?.email ?? ownerId };
-  });
+  const lastRuns = await withOwner(ownerId, (tx) =>
+    tx.jobRun.findMany({
+      where: { ownerId, job },
+      orderBy: { startedAt: "desc" },
+      take: CONSECUTIVE_FAILURES_THRESHOLD,
+      select: { status: true },
+    }),
+  );
 
   const allFailed =
     lastRuns.length === CONSECUTIVE_FAILURES_THRESHOLD && lastRuns.every((r) => r.status === "error");
   if (!allFailed) return;
+
+  // `organizations` y `memberships` no tienen RLS (ver organizations.ts): prisma
+  // global con orgId / id en el where. Fuera de la transacción de tenant.
+  const [org, admins] = await Promise.all([
+    prisma.organization.findUnique({ where: { id: ownerId }, select: { name: true } }),
+    prisma.membership.findMany({
+      where: { orgId: ownerId, role: "org_admin" },
+      select: { user: { select: { email: true } } },
+    }),
+  ]);
+  const adminEmails = admins.map((m) => m.user.email);
+  const email = `${org?.name ?? ownerId}${adminEmails.length ? ` (${adminEmails.join(", ")})` : ""}`;
 
   await sendAdminAlert(
     `job_failures:${job}:${ownerId}`,
@@ -209,7 +218,7 @@ export async function claimCooldown(
   const claimed = await withOwner(ownerId, (tx) =>
     tx.userQuota.updateMany({
       where: {
-        userId: ownerId,
+        ownerId,
         OR: [{ [field]: null }, { [field]: { lt: threshold } }],
       },
       data: { [field]: now },
@@ -219,7 +228,7 @@ export async function claimCooldown(
   if (claimed.count > 0) return { ok: true };
 
   const current = await withOwner(ownerId, (tx) =>
-    tx.userQuota.findUnique({ where: { userId: ownerId }, select: { [field]: true } }),
+    tx.userQuota.findUnique({ where: { ownerId }, select: { [field]: true } }),
   );
 
   // Sin fila de cuota no hay nada que respetar; el tenant está a medio sembrar.

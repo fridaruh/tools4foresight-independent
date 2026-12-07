@@ -4,14 +4,16 @@ Decisiones de arquitectura que cada feature debe respetar.
 
 ## 1. Todo query a tablas tenant lleva ownerId
 
+**El tenant es la organización.** `owner_id` es el id de una fila de `organizations`, no de `users`. Las personas entran al banco de su organización por `memberships` (rol `org_admin` | `member`). En una ruta el ownerId es **`user.orgId`** (de `requireUserApi()` / `requireUserPage()`), nunca `user.userId`; con API key es `key.ownerId` (= `key.orgId`). `userId` es solo la identidad de la persona (sesiones, API keys, perfil). Ver `src/lib/organizations.ts` y `src/lib/require-user.ts`.
+
 Cada tabla con `owner_id` está protegida por RLS (Row-Level Security) en Postgres. Además, existe una barrera de aplicación (`tenantClient`) que inyecta el `ownerId` en los queries ORM.
 
 **Raw SQL va dentro de `withOwner`:**
 
 ```typescript
 // ✓ Correcto
-const items = await withOwner(userId, (tx) =>
-  tx.$queryRaw`SELECT id FROM liked_items WHERE owner_id = ${userId} AND publish_status = 'published'`
+const items = await withOwner(user.orgId, (tx) =>
+  tx.$queryRaw`SELECT id FROM liked_items WHERE owner_id = ${user.orgId} AND publish_status = 'published'`
 );
 
 // ✗ Incorrecto — raw SQL fuera de withOwner devuelve 0 filas
@@ -23,25 +25,25 @@ const items = await prisma.$queryRaw`SELECT * FROM liked_items WHERE id = '123'`
 ```typescript
 import { tenantClient } from "@/lib/tenant-db";
 
-const tx = tenantClient(userId);
+const tx = tenantClient(user.orgId);
 const items = await tx.likedItem.findMany({
   where: { publishStatus: "published" },
 });
-// El tenantClient ya inyecta owner_id = userId en el WHERE
+// El tenantClient ya inyecta owner_id = orgId en el WHERE
 ```
 
-**Modelos de tenant** (que tienen `owner_id` o `user_id`):
+**Modelos de tenant** (columna de dueño = id de organización):
 
 - likedItem, likedItemCustomField, customFieldDefinition
-- category, semanticLink, semanticCluster
+- category, semanticLink, semanticCluster, macroCluster
 - graphSnapshot, graphSnapshotCluster, graphSnapshotMember
-- promptSetting, jobRun
-- ingestionCursor, xAuthToken, userSecret, userQuota, usageEvent
+- promptSetting, jobRun, userQuota, usageEvent (`owner_id`)
+- ingestionCursor, xAuthToken: legado de X (se borran en Fase 3); conservan la columna `user_id`, pero su valor es el id de la organización
 
 Ver `src/lib/tenant-db.ts` → `TENANT_MODEL_FIELD`.
 
 **Tablas SIN RLS, y por qué:** `users`, `sessions`, `accounts`, `verifications`,
-`api_keys`, `rate_limits`, `platform_flags`.
+`api_keys`, `organizations`, `memberships`, `rate_limits`, `platform_flags`.
 
 `api_keys` es la excepción que hay que entender antes de tocarla: `resolveApiKey()`
 (`src/lib/api-keys.ts`) es **el query que descubre quién es el tenant** cuando la
@@ -55,6 +57,17 @@ La compensación no es opcional: **todo** acceso a `api_keys` usa el `prisma` gl
 La única lectura sin `userId` es la del `keyHash`, y ese hash ES la credencial.
 `scripts/qa-tenant-isolation.ts` verifica que la lista de tablas sin política sea
 exactamente la declarada, para que ninguna excepción sea un hueco silencioso.
+
+`memberships` y `organizations` siguen el mismo argumento: `resolveMembership()`
+(`src/lib/organizations.ts`) es el query que traduce persona → organización para
+TODA request (cookie o `Bearer`); su resultado ES el `app.owner_id`, así que no
+puede correr detrás de una política. Compensación: todo acceso usa el `prisma`
+global y lleva `userId`/`orgId` (o el `id` de la org) en el `where`, sin excepción;
+la única lectura amplia de `organizations` es el listado del panel de plataforma
+(`platform_admin`). Si una persona tiene 0 o más de 1 membresía, la resolución NO
+elige: los guards responden 403 `no_organization` / 409 `multiple_organizations`.
+Las organizaciones las crea solo la platform admin con `createOrganization()`; un
+registro nuevo no tiene banco.
 
 ## 2. No mantener transacciones abiertas durante llamadas LLM/HTTP
 

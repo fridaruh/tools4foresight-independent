@@ -145,7 +145,7 @@ const categorizeWithPestel: JobFn = async (ctx: JobContext): Promise<JobResult> 
 const graphWithDebounce: JobFn = async (ctx: JobContext): Promise<JobResult> => {
   const before = await withOwner(ctx.ownerId, (tx) =>
     tx.userQuota.findUnique({
-      where: { userId: ctx.ownerId },
+      where: { ownerId: ctx.ownerId },
       select: { graphDirtyAt: true },
     }),
   );
@@ -155,7 +155,7 @@ const graphWithDebounce: JobFn = async (ctx: JobContext): Promise<JobResult> => 
   if (result.ok && before?.graphDirtyAt) {
     await withOwner(ctx.ownerId, (tx) =>
       tx.userQuota.updateMany({
-        where: { userId: ctx.ownerId, graphDirtyAt: before.graphDirtyAt },
+        where: { ownerId: ctx.ownerId, graphDirtyAt: before.graphDirtyAt },
         data: { graphDirtyAt: null },
       }),
     );

@@ -18,10 +18,15 @@
  * En el origen de este código existía además `PUBLISHED_ONLY`, una cláusula que
  * SIEMPRE se metía en el `where` para acotar a `publishStatus: 'published'`: allá el
  * scope era el estado de publicación, porque la API servía el acervo de una persona
- * a lectores ajenos. Aquí el scope es el tenant, y la persona ve su banco completo
- * (PLAN_MCP §0.2). Esa constante se eliminó por entero; en su lugar hay un filtro
- * `publishStatus` OPCIONAL que el usuario pide cuando quiere, y que por omisión no
- * filtra nada.
+ * a lectores ajenos. Aquí el scope es el tenant (la organización). Esa constante
+ * se eliminó; en su lugar hay dos cosas distintas que no hay que confundir:
+ *   - un filtro `publishStatus` OPCIONAL que quien pregunta pide cuando quiere, y
+ *     que por omisión no filtra nada (este archivo), y
+ *   - la regla de VISIBILIDAD POR ROL — un `member` solo ve señales publicadas —,
+ *     que no es un filtro opcional sino un permiso, y vive aparte en
+ *     src/lib/public-visibility.ts. Los route handlers la componen ENCIMA de lo que
+ *     sale de aquí (`withSignalVisibility(viewer, buildPublicWhere(...))`): así un
+ *     `?publishStatus=pending` de un member da la lista vacía, nunca las pendientes.
  * ═════════════════════════════════════════════════════════════════════════════
  *
  * Reutiliza `buildWhere` de `src/lib/liked-items-query.ts` para no duplicar la

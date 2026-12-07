@@ -8,16 +8,18 @@
  * global y `buildPublicWhere` siempre traía `PUBLISHED_ONLY` de fábrica; aquí no
  * hay claves de servicio ni acervo compartido — cada Bearer resuelve a un
  * `ownerId` y el filtro de publicación pasó a ser opcional (`?publishStatus=`,
- * ver public-query.ts).
+ * ver public-query.ts). Encima de eso va la visibilidad por rol: un `member` solo
+ * ve señales publicadas (public-visibility.ts).
  */
 import type { NextRequest } from "next/server";
 import type { Prisma } from "@/generated/prisma/client";
 import { withOwner } from "@/lib/tenant-db";
 import { PublicApiError } from "@/lib/public-api-auth";
-import { handleOptions, ok, withPublicApi } from "@/lib/public-api-response";
-import { encodeCursor, decodeCursor, parseLimit } from "@/lib/public-cursor";
+import { handleOptions, ok, withPublicApi, type PublicAuthContext } from "@/lib/public-api-response";
+import { assertCursorRowVisible, encodeCursor, decodeCursor, parseLimit } from "@/lib/public-cursor";
 import { SIGNAL_SUMMARY_SELECT, toSignalSummary } from "@/lib/public-dto";
 import { buildPublicWhere, publicFiltersFromSearchParams } from "@/lib/public-query";
+import { withSignalVisibility } from "@/lib/public-visibility";
 
 // Prisma con @prisma/adapter-pg no corre en edge. Obligatorio en toda la API pública.
 export const runtime = "nodejs";
@@ -53,7 +55,7 @@ function endOfDayIfDateOnly(raw: string | null, parsed: Date | null): Date | nul
 async function handler(
   request: NextRequest,
   _ctx: unknown,
-  { ownerId }: { ownerId: string; keyId: string },
+  { ownerId, orgRole }: PublicAuthContext,
 ) {
   const params = request.nextUrl.searchParams;
 
@@ -100,7 +102,9 @@ async function handler(
         [{ vitality: { sort: "desc", nulls: "last" } }, { id: "desc" }]
       : [{ likedAt: "desc" }, { id: "desc" }];
 
-  const where = buildPublicWhere(filters);
+  // Visibilidad por rol (public-visibility.ts) ENCIMA de los filtros pedidos: un
+  // member solo ve publicadas, y su `?publishStatus=pending` da `[]`.
+  const where = withSignalVisibility({ orgRole }, buildPublicWhere(filters));
 
   // limit + 1 filas: si vuelve la de más, hay página siguiente. Evita el
   // `count()` extra solo para saber `hasMore` (el `total` sí se cuenta, pero
@@ -108,8 +112,9 @@ async function handler(
   // Ambas queries dentro de la MISMA `withOwner`: es lectura pura, sin llamada a
   // LLM/HTTP de por medio (CLAUDE.md §2), así que no hay riesgo de retener la
   // transacción abierta más de lo necesario.
-  const [rows, total] = await withOwner(ownerId, (tx) =>
-    Promise.all([
+  const [rows, total] = await withOwner(ownerId, async (tx) => {
+    if (cursor) await assertCursorRowVisible(tx, cursor.id, { orgRole });
+    return Promise.all([
       tx.likedItem.findMany({
         where,
         select: SIGNAL_SUMMARY_SELECT,
@@ -118,8 +123,8 @@ async function handler(
         ...(cursor ? { cursor: { id: cursor.id }, skip: 1 } : {}),
       }),
       tx.likedItem.count({ where }),
-    ]),
-  );
+    ]);
+  });
 
   const hasMore = rows.length > limit;
   const page = hasMore ? rows.slice(0, limit) : rows;

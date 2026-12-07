@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fetchContentMetadata } from "@/lib/content-fetch";
-import { requireUserApi } from "@/lib/require-user";
+import { requireOrgAdminApi } from "@/lib/require-user";
 import { withOwner } from "@/lib/tenant-db";
 
 // Un solo fetch HTTP con timeout corto, pero un sitio lento puede pasarse de
@@ -22,10 +22,10 @@ export async function POST(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const user = await requireUserApi();
+  const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
-  const ownerId = user.userId;
+  const ownerId = user.orgId;
   const { id } = await params;
 
   const item = await withOwner(ownerId, (tx) =>

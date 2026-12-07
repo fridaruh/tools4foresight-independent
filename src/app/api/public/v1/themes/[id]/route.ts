@@ -19,7 +19,8 @@
 import type { NextRequest } from "next/server";
 import { withOwner } from "@/lib/tenant-db";
 import { PublicApiError } from "@/lib/public-api-auth";
-import { handleOptions, ok, withPublicApi } from "@/lib/public-api-response";
+import { handleOptions, ok, withPublicApi, type PublicAuthContext } from "@/lib/public-api-response";
+import { withSignalVisibility } from "@/lib/public-visibility";
 import { THEME_DETAIL_SELECT, toThemeDetail } from "@/lib/public-dto";
 
 // Prisma con @prisma/adapter-pg no corre en edge. Obligatorio en toda la API pública.
@@ -30,7 +31,7 @@ const NOT_FOUND = "No existe un tema con ese id en tu banco.";
 async function handler(
   request: NextRequest,
   ctx: { params: Promise<{ id: string }> },
-  { ownerId }: { ownerId: string; keyId: string },
+  { ownerId, orgRole }: PublicAuthContext,
 ) {
   // Next 16: `params` es una Promise.
   const { id } = await ctx.params;
@@ -52,8 +53,12 @@ async function handler(
     // cruce: el banco entero es visible para su dueño, así que cualquier id de
     // `lastMemberIds` que siga existiendo resuelve. `existingMemberIds` cubre
     // solo el caso "la señal se borró entre corridas", no el de publicación.
+    // `memberIds` solo lleva ids que existen Y que este rol puede ver: para un
+    // `member`, uno `pending` (una señal que volvió a la bandeja después de la
+    // última corrida del grafo) no sale — si saliera, sería un id que
+    // `/signals/{id}` le responde con 404 y la confirmación de que existe.
     const existing = await tx.likedItem.findMany({
-      where: { id: { in: cluster.lastMemberIds } },
+      where: withSignalVisibility({ orgRole }, { id: { in: cluster.lastMemberIds } }),
       select: { id: true },
     });
 

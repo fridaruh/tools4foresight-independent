@@ -13,8 +13,13 @@
  *      (reusa el patrón de scripts/qa-ui-smoke.ts) y espera a que imprima Ready.
  *   2. Entra con POST a /api/auth/sign-in/email con el usuario de demo y se queda
  *      con la cookie de sesión y con el `user.id` — que hace falta para la clave
- *      de localStorage del onboarding, que lleva el id dentro.
- *   3. Precalienta cada ruta con un `fetch` normal. En dev, Next compila la ruta
+ *      de localStorage del onboarding, que lleva el id de la PERSONA dentro (no el
+ *      de su organización: el onboarding es por persona aunque el banco sea de la
+ *      org).
+ *   3. Precalienta cada ruta con un `fetch` normal. Si la persona de demo no
+ *      tiene (una única) organización, los guards redirigen a /sin-organizacion
+ *      y la captura saldría de esa página: el precalentamiento lo detecta y
+ *      falla con un mensaje accionable. En dev, Next compila la ruta
  *      la primera vez que se pide, y eso puede tardar más que el timeout de
  *      navegación: precalentar deja los 30 s de la captura para renderizar, no
  *      para compilar.
@@ -60,6 +65,12 @@ const OUT_DIR = path.join(process.cwd(), "public", "onboarding");
 
 const DEMO_EMAIL = "demo@individual.local";
 const DEMO_PASSWORD = "DemoIndividual2026!";
+/**
+ * Copia de `NO_ORGANIZATION_PATH` (src/lib/require-user.ts). No se importa: ese
+ * módulo arrastra `next/headers` y better-auth, que no tienen nada que hacer en
+ * un script de Node.
+ */
+const NO_ORGANIZATION_PATH = "/sin-organizacion";
 
 /** Las seis pantallas, en el orden del ciclo de vida de una señal. */
 const MODULE_SHOTS: { route: string; file: string; settleMs?: number; prepare?: (page: Page) => Promise<void> }[] = [
@@ -179,6 +190,13 @@ async function warmup(session: Session): Promise<void> {
     });
     await response.text();
     console.log(`[warmup] ${route} -> ${response.status} (${Date.now() - started}ms)`);
+    // `fetch` sigue redirecciones: un 200 de /sin-organizacion parecería un éxito.
+    if (new URL(response.url).pathname.startsWith(NO_ORGANIZATION_PATH)) {
+      throw new Error(
+        `${route} redirigió a ${NO_ORGANIZATION_PATH}: ${DEMO_EMAIL} no pertenece a (una única) ` +
+          "organización. Corre `npm run seed:demo`, que crea la persona y su organización.",
+      );
+    }
     if (response.status !== 200) {
       throw new Error(`${route} respondió ${response.status} con la sesión de demo`);
     }

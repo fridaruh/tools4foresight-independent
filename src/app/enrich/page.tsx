@@ -5,7 +5,7 @@ import { RunJobButton } from "@/components/RunJobButton";
 import { toBoardItem } from "@/lib/board-item";
 import { buildWhere, filtersFromSearchParams } from "@/lib/liked-items-query";
 import { ANALYSIS_WINDOW } from "@/lib/jobs/analyze";
-import { requireUserPage } from "@/lib/require-user";
+import { requireOrgAdminPage } from "@/lib/require-user";
 import { isPublishStatus, type PublishStatus } from "@/lib/publish";
 import { withOwner } from "@/lib/tenant-db";
 
@@ -21,7 +21,7 @@ export default async function EnrichPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { userId } = await requireUserPage();
+  const { orgId } = await requireOrgAdminPage();
 
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(await searchParams)) {
@@ -47,7 +47,7 @@ export default async function EnrichPage({
   const offset = (page - 1) * PAGE_SIZE;
 
   const [items, total, definitions, grouped, discardedCount, statusCounts] = await withOwner(
-    userId,
+    orgId,
     async (tx) => {
       return Promise.all([
         tx.likedItem.findMany({

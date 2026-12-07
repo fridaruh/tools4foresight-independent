@@ -1,28 +1,47 @@
 /**
- * QA del panel de plataforma y de las alertas (PLAN Fase 5, tareas 5.1/5.2).
+ * QA del panel de plataforma y de las alertas, modelo de ORGANIZACIONES.
  *
  *   npm run qa:admin
  *
- * Crea un `platform_admin` y dos tenants (A, B) con `UsageEvent` de distintos
- * `kind`, un `LikedItem` publicado y uno sin publicar, y un `JobRun`. Comprueba:
+ * Crea personas y organizaciones con `createOrganization` (A y B) con
+ * `UsageEvent` de distintos `kind`, items y un `JobRun`. Comprueba:
  *
- *   1. `getAdminOverview` (src/lib/admin-service.ts) trae las filas de A y B con
- *      items/publicados y el desglose de uso 30d correctos — sin pasar por HTTP.
- *   2. `updateTenantQuota` cambia `xPagesPerDay` de verdad en la DB.
- *   3. `sendAdminAlert` (src/lib/alerts.ts) con `RESEND_API_KEY` vacío no lanza,
- *      devuelve `{ skipped: false, sent: false }` y deja el flag de dedupe
- *      (`platform_flags` con key `alert:<kind>:lastSentAt`).
- *   4. Una segunda llamada con el mismo `kind` dentro de las 24 h devuelve
- *      `{ skipped: true }`.
+ *   1. `getAdminOverview` lista ORGANIZACIONES (no personas): items, publicados,
+ *      miembros, billing, enfoque y uso 30d agregado por `ownerId`.
+ *   2. `updateTenantQuota` por orgId cambia `xPagesPerDay` de verdad.
+ *   3. Crear organización por email del primer org_admin: queda con membresía
+ *      org_admin, billing y focus; email inexistente -> `user_not_found`; persona
+ *      que ya tiene org -> `already_in_organization`.
+ *   4. Editar focus/billing (`updateOrganization`); valores inválidos y orgs
+ *      inexistentes se rechazan.
+ *   5. Agregar miembro por email (una org por persona: la segunda se rechaza,
+ *      en la misma org o en otra), cambiar rol, quitar; no se puede dejar la org
+ *      sin org_admin.
+ *   6. Guard: todas las routes de /api/admin llaman `requirePlatformAdminApi`
+ *      (chequeo estático del código fuente: el guard depende de la sesión de
+ *      Next y no corre fuera de una request).
+ *   7. `sendAdminAlert` con `RESEND_API_KEY` vacío no lanza y deduplica 24 h.
  *
- * Al final borra los usuarios y el flag de dedupe de prueba.
+ * Al final borra organizaciones, personas y el flag de dedupe de prueba.
  */
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { prisma } from "../src/lib/prisma";
 import { withOwner, withPlatformBypass } from "../src/lib/tenant-db";
-import { seedTenant } from "../src/lib/seed-tenant";
-import { getAdminOverview, updateTenantQuota } from "../src/lib/admin-service";
+import { createOrganization } from "../src/lib/organizations";
+import {
+  addMember,
+  createOrganizationByAdminEmail,
+  getAdminOverview,
+  parseOrganizationPatch,
+  removeMember,
+  setMemberRole,
+  updateOrganization,
+  updateTenantQuota,
+  AdminServiceError,
+} from "../src/lib/admin-service";
 import { sendAdminAlert } from "../src/lib/alerts";
 
 let failures = 0;
@@ -36,27 +55,57 @@ function check(name: string, ok: boolean, detail = "") {
   }
 }
 
-async function makeUser(label: string, role: "user" | "platform_admin" = "user"): Promise<string> {
+async function makeUser(label: string, role: "user" | "platform_admin" = "user") {
   const id = randomUUID();
+  const email = `qa-admin-${label}-${id}@tools4foresight.test`;
   await withPlatformBypass((tx) =>
-    tx.user.create({
-      data: {
-        id,
-        name: `QA ${label}`,
-        email: `qa-admin-${label}-${id}@tools4foresight.test`,
-        role,
-      },
-    }),
+    tx.user.create({ data: { id, name: `QA ${label}`, email, role } }),
   );
-  await seedTenant(id);
-  return id;
+  return { id, email };
+}
+
+async function expectAdminError(name: string, code: string, fn: () => Promise<unknown>) {
+  try {
+    await fn();
+    check(name, false, "no lanzó");
+  } catch (error) {
+    check(
+      name,
+      error instanceof AdminServiceError && error.code === code,
+      error instanceof AdminServiceError ? `code=${error.code}` : String(error),
+    );
+  }
+}
+
+function routeFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((f) => {
+    const full = join(dir, f);
+    if (statSync(full).isDirectory()) return routeFiles(full);
+    return f === "route.ts" ? [full] : [];
+  });
 }
 
 async function main() {
   const admin = await makeUser("admin", "platform_admin");
-  const userA = await makeUser("a");
-  const userB = await makeUser("b");
+  const personA = await makeUser("a");
+  const personB = await makeUser("b");
+  const personC = await makeUser("c"); // sin organización
+  const personD = await makeUser("d"); // sin organización
   const testAlertKind = `qa_admin_${randomUUID()}`;
+  const personIds: string[] = [admin.id, personA.id, personB.id, personC.id, personD.id];
+  const orgIds: string[] = [];
+
+  // Las organizaciones salen de createOrganization (siembra cuota + categorías).
+  const orgA = await createOrganization({
+    name: "QA Org A",
+    focus: "Enfoque de A",
+    adminUserId: personA.id,
+    billing: "stripe",
+  });
+  const orgB = await createOrganization({ name: "QA Org B", adminUserId: personB.id });
+  const userA = orgA.orgId; // ownerId = id de organización
+  const userB = orgB.orgId;
+  orgIds.push(userA, userB);
 
   try {
     // --- Fixtures de A: items + uso + JobRun ---
@@ -83,11 +132,11 @@ async function main() {
           publishStatus: "pending",
         },
       });
-      await tx.usageEvent.create({ data: { userId: userA, kind: "x_page", units: 1 } });
-      await tx.usageEvent.create({ data: { userId: userA, kind: "x_page", units: 1 } });
-      await tx.usageEvent.create({ data: { userId: userA, kind: "ollama_call", units: 1 } });
+      await tx.usageEvent.create({ data: { ownerId: userA, kind: "x_page", units: 1 } });
+      await tx.usageEvent.create({ data: { ownerId: userA, kind: "x_page", units: 1 } });
+      await tx.usageEvent.create({ data: { ownerId: userA, kind: "ollama_call", units: 1 } });
       await tx.usageEvent.create({
-        data: { userId: userA, kind: "openai_embed", units: 1, tokensIn: 250, tokensOut: 0 },
+        data: { ownerId: userA, kind: "openai_embed", units: 1, tokensIn: 250, tokensOut: 0 },
       });
       await tx.jobRun.create({
         data: {
@@ -117,11 +166,11 @@ async function main() {
 
     // --- 1. getAdminOverview ---
     const overview = await withPlatformBypass((tx) => getAdminOverview(tx));
-    const rows = overview.tenants.filter((t) => t.userId === userA || t.userId === userB);
-    check("getAdminOverview trae 2 filas (A y B)", rows.length === 2, `trajo ${rows.length}`);
+    const rows = overview.tenants.filter((t) => t.orgId === userA || t.orgId === userB);
+    check("getAdminOverview trae 2 organizaciones (A y B)", rows.length === 2, `trajo ${rows.length}`);
 
-    const rowA = overview.tenants.find((t) => t.userId === userA);
-    const rowB = overview.tenants.find((t) => t.userId === userB);
+    const rowA = overview.tenants.find((t) => t.orgId === userA);
+    const rowB = overview.tenants.find((t) => t.orgId === userB);
 
     check("A tiene 2 items totales", rowA?.itemsTotal === 2, `es ${rowA?.itemsTotal}`);
     check("A tiene 1 item publicado", rowA?.itemsPublished === 1, `es ${rowA?.itemsPublished}`);
@@ -146,10 +195,24 @@ async function main() {
       rowA?.lastJobRun?.job === "categorize" && rowA?.lastJobRun?.status === "ok",
       JSON.stringify(rowA?.lastJobRun),
     );
+    check(
+      "A: billing stripe, enfoque y 1 miembro org_admin",
+      rowA?.billing === "stripe" &&
+        rowA?.focus === "Enfoque de A" &&
+        rowA?.members.length === 1 &&
+        rowA?.members[0].userId === personA.id &&
+        rowA?.members[0].role === "org_admin",
+      JSON.stringify(rowA?.members),
+    );
+    check("B: billing manual por defecto, sin enfoque", rowB?.billing === "manual" && rowB?.focus === null);
+    check(
+      "el overview no lista personas sin organización como filas",
+      !overview.tenants.some((t) => personIds.includes(t.orgId)),
+    );
     check("B no tiene JobRun", rowB?.lastJobRun === null, JSON.stringify(rowB?.lastJobRun));
     check(
       "los totales cuentan a A y B como tenants",
-      overview.totals.tenants >= 3, // admin + A + B, al menos
+      overview.totals.tenants >= 2, // A + B, al menos
       `tenants=${overview.totals.tenants}`,
     );
     check(
@@ -159,20 +222,126 @@ async function main() {
     );
 
     // --- 2. updateTenantQuota ---
-    const before = await withPlatformBypass((tx) => tx.userQuota.findUnique({ where: { userId: userA } }));
+    const before = await withPlatformBypass((tx) => tx.userQuota.findUnique({ where: { ownerId: userA } }));
     check("A arranca con xPagesPerDay default (2)", before?.xPagesPerDay === 2, `es ${before?.xPagesPerDay}`);
 
     const patched = await withPlatformBypass((tx) => updateTenantQuota(tx, userA, { xPagesPerDay: 9 }));
     check("updateTenantQuota devuelve xPagesPerDay=9", patched.xPagesPerDay === 9, `es ${patched.xPagesPerDay}`);
 
-    const after = await withPlatformBypass((tx) => tx.userQuota.findUnique({ where: { userId: userA } }));
+    const after = await withPlatformBypass((tx) => tx.userQuota.findUnique({ where: { ownerId: userA } }));
     check(
       "la cuota de A quedó en 9 en la DB",
       after?.xPagesPerDay === 9,
       `es ${after?.xPagesPerDay}`,
     );
 
-    // --- 3 y 4. sendAdminAlert sin RESEND_API_KEY ---
+    // --- 3. Crear organización por email del primer org_admin ---
+    const created = await createOrganizationByAdminEmail({
+      name: "QA Org C",
+      focus: "Enfoque C",
+      adminEmail: personC.email.toUpperCase(), // el email se resuelve sin distinguir mayúsculas
+      billing: "manual",
+    });
+    orgIds.push(created.orgId);
+    const mC = await prisma.membership.findFirst({ where: { orgId: created.orgId, userId: personC.id } });
+    check("crear org: la persona queda org_admin", mC?.role === "org_admin", JSON.stringify(mC));
+    check("crear org: billing y focus guardados", created.billing === "manual" && created.focus === "Enfoque C");
+
+    await expectAdminError("crear org con email inexistente -> user_not_found", "user_not_found", () =>
+      createOrganizationByAdminEmail({
+        name: "QA Org X",
+        focus: null,
+        adminEmail: `nadie-${randomUUID()}@tools4foresight.test`,
+        billing: "manual",
+      }),
+    );
+    await expectAdminError("segunda org para quien ya tiene una -> already_in_organization", "already_in_organization", () =>
+      createOrganizationByAdminEmail({ name: "QA Org Y", focus: null, adminEmail: personA.email, billing: "manual" }),
+    );
+    const orgsNamedY = await prisma.organization.count({ where: { name: "QA Org Y" } });
+    check("la org rechazada no quedó creada", orgsNamedY === 0, `hay ${orgsNamedY}`);
+
+    // --- 4. Editar focus / billing ---
+    const edited = await updateOrganization(userB, { focus: "Nuevo enfoque", billing: "stripe" });
+    check("updateOrganization devuelve focus y billing nuevos", edited.focus === "Nuevo enfoque" && edited.billing === "stripe");
+    const orgBRow = await prisma.organization.findUnique({ where: { id: userB } });
+    check("focus y billing quedaron en la DB", orgBRow?.focus === "Nuevo enfoque" && orgBRow?.billing === "stripe");
+    const cleared = await updateOrganization(userB, { focus: null });
+    check("focus null limpia el enfoque", cleared.focus === null);
+    let badBilling = false;
+    try {
+      parseOrganizationPatch({ billing: "paypal" });
+    } catch {
+      badBilling = true;
+    }
+    check("billing inválido se rechaza", badBilling);
+    await expectAdminError("editar org inexistente -> organization_not_found", "organization_not_found", () =>
+      updateOrganization(randomUUID(), { focus: "x" }),
+    );
+
+    // --- 5. Miembros ---
+    const added = await addMember(userB, personD.email, "member");
+    check("addMember agrega a D como member", added.userId === personD.id && added.role === "member");
+    await expectAdminError("agregar a D otra vez (misma org) -> already_in_organization", "already_in_organization", () =>
+      addMember(userB, personD.email, "member"),
+    );
+    await expectAdminError("agregar a D en otra org -> already_in_organization", "already_in_organization", () =>
+      addMember(userA, personD.email, "member"),
+    );
+    const dMemberships = await prisma.membership.count({ where: { userId: personD.id } });
+    check("D sigue con exactamente 1 membresía", dMemberships === 1, `tiene ${dMemberships}`);
+    await expectAdminError("agregar email inexistente -> user_not_found", "user_not_found", () =>
+      addMember(userB, `nadie-${randomUUID()}@tools4foresight.test`, "member"),
+    );
+    await expectAdminError("agregar a org inexistente -> organization_not_found", "organization_not_found", () =>
+      addMember(randomUUID(), personD.email, "member"),
+    );
+
+    await setMemberRole(userB, personD.id, "org_admin");
+    const dRole = await prisma.membership.findFirst({ where: { orgId: userB, userId: personD.id } });
+    check("setMemberRole sube a D a org_admin", dRole?.role === "org_admin");
+    await setMemberRole(userB, personB.id, "member"); // quedan D como org_admin
+    await expectAdminError("no se puede degradar al último org_admin", "last_org_admin", () =>
+      setMemberRole(userB, personD.id, "member"),
+    );
+    await expectAdminError("no se puede quitar al último org_admin", "last_org_admin", () =>
+      removeMember(userB, personD.id),
+    );
+    await removeMember(userB, personB.id);
+    const bLeft = await prisma.membership.count({ where: { orgId: userB, userId: personB.id } });
+    check("removeMember quita a B (miembro) de su org", bLeft === 0);
+    await expectAdminError("quitar a quien no es miembro -> membership_not_found", "membership_not_found", () =>
+      removeMember(userB, personB.id),
+    );
+    const overview2 = await withPlatformBypass((tx) => getAdminOverview(tx));
+    const rowB2 = overview2.tenants.find((t) => t.orgId === userB);
+    check(
+      "el overview refleja los miembros actuales de la org",
+      rowB2?.members.length === 1 && rowB2.members[0].userId === personD.id,
+      JSON.stringify(rowB2?.members),
+    );
+
+    // --- 6. Guard de platform admin en TODAS las routes de /api/admin ---
+    const apiAdminDir = join(process.cwd(), "src", "app", "api", "admin");
+    const routes = routeFiles(apiAdminDir);
+    const unguarded = routes.filter((f) => {
+      const src = readFileSync(f, "utf8");
+      // cada handler exportado tiene que llamar al guard de plataforma
+      const handlers = (src.match(/export async function (GET|POST|PATCH|PUT|DELETE)\b/g) ?? []).length;
+      const guards = (src.match(/await requirePlatformAdminApi\(\)/g) ?? []).length;
+      return handlers === 0 || guards < handlers;
+    });
+    check(
+      "todas las routes de /api/admin exigen requirePlatformAdminApi",
+      routes.length >= 6 && unguarded.length === 0,
+      `routes=${routes.length} sin guard: ${unguarded.join(", ")}`,
+    );
+    check(
+      "las rutas de organizaciones existen",
+      routes.some((f) => f.includes(join("organizations", "[id]", "members", "[userId]"))),
+    );
+
+    // --- 7. sendAdminAlert sin RESEND_API_KEY ---
     const savedResendKey = process.env.RESEND_API_KEY;
     delete process.env.RESEND_API_KEY;
 
@@ -199,11 +368,13 @@ async function main() {
       if (savedResendKey !== undefined) process.env.RESEND_API_KEY = savedResendKey;
     }
   } finally {
-    await withPlatformBypass((tx) => tx.user.deleteMany({ where: { id: { in: [admin, userA, userB] } } }));
+    // Orgs primero (cascada a membresías, cuota, items, uso), luego las personas.
+    await withPlatformBypass((tx) => tx.organization.deleteMany({ where: { id: { in: orgIds } } }));
+    await withPlatformBypass((tx) => tx.user.deleteMany({ where: { id: { in: personIds } } }));
     await withPlatformBypass((tx) =>
       tx.platformFlag.deleteMany({ where: { key: `alert:${testAlertKind}:lastSentAt` } }),
     );
-    console.log("\n[cleanup] usuarios y flag de prueba borrados");
+    console.log("\n[cleanup] organizaciones, personas y flag de prueba borrados");
     await prisma.$disconnect();
   }
 

@@ -17,7 +17,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
  * que con el tiempo divergen entre sí.
  */
 const DOMAIN_RULES = [
-  "Reglas del banco de señales de la persona con la que hablas (respétalas al redactar):",
+  "Reglas del banco de señales de la organización de la persona con la que hablas (respétalas al redactar):",
   "",
   "- La fecha en que se guardó una señal (`likedAt`) es una ESTIMACIÓN, no un dato: la API de X",
   "  no expone cuándo ocurrió un like. Muéstrala siempre con `~` (ej. «~25 ago 2026»).",
@@ -26,7 +26,7 @@ const DOMAIN_RULES = [
   "- NO le muestres a una persona el porcentaje de similitud entre señales: usa `strength`",
   "  (fuerte/media/débil). El `score` numérico es solo para tu razonamiento interno.",
   "- Los ids de macro-tema NO son estables entre corridas: no los cites como referencia duradera.",
-  "- `publishStatus` es un dato de curaduría («esto ya lo revisé»), no un filtro: la persona ve\n  todo su banco, publicado o no.",
+  "- `publishStatus` es un dato de curaduría («esto ya está publicado»). Un `member` solo ve señales\n  publicadas; un `org_admin` ve también las pendientes.",
   "- Si dudas de un término del método, llama a `explain_foresight_term` en vez de improvisar.",
 ].join("\n");
 

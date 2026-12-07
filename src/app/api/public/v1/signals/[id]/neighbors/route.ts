@@ -15,7 +15,8 @@
 import type { NextRequest } from "next/server";
 import { withOwner } from "@/lib/tenant-db";
 import { PublicApiError } from "@/lib/public-api-auth";
-import { handleOptions, ok, withPublicApi } from "@/lib/public-api-response";
+import { handleOptions, ok, withPublicApi, type PublicAuthContext } from "@/lib/public-api-response";
+import { signalRelationVisibility, withSignalVisibility } from "@/lib/public-visibility";
 import { parseLimit } from "@/lib/public-cursor";
 import { SIGNAL_SUMMARY_SELECT, toNeighbor } from "@/lib/public-dto";
 
@@ -41,7 +42,7 @@ function parseMinScore(raw: string | null): number | null {
 async function handler(
   request: NextRequest,
   ctx: { params: Promise<{ id: string }> },
-  { ownerId }: { ownerId: string; keyId: string },
+  { ownerId, orgRole }: PublicAuthContext,
 ) {
   const { id } = await ctx.params;
   const params = request.nextUrl.searchParams;
@@ -54,18 +55,30 @@ async function handler(
   // Todo en una transacción: confirmar que la señal es de este tenant y, si lo
   // es, traer sus vecinos. Lectura pura, sin LLM/HTTP de por medio (CLAUDE.md §2).
   const data = await withOwner(ownerId, async (tx) => {
-    const signal = await tx.likedItem.findFirst({ where: { id }, select: { id: true } });
+    // Para un `member`, una señal `pending` no existe: 404 igual que un id ajeno.
+    const signal = await tx.likedItem.findFirst({
+      where: withSignalVisibility({ orgRole }, { id }),
+      select: { id: true },
+    });
     if (!signal) return null;
 
     // El par en `semantic_links` va ordenado (itemAId < itemBId), así que la
     // señal puede estar en cualquiera de los dos lados: se buscan ambos y luego
-    // se normaliza "el otro extremo". A diferencia del origen, no hace falta
-    // exigir que el otro extremo esté publicado: RLS ya acotó ambos lados a este
-    // tenant, y el dueño ve su banco completo, publicado o no.
+    // se normaliza "el otro extremo". RLS acota ambos lados al tenant; además,
+    // para un `member` el OTRO extremo tiene que ser visible (publicado) — si no,
+    // la lista de vecinos le serviría las pendientes por la puerta de atrás. No
+    // basta con "el job solo enlaza publicadas": una señal que volvió a `pending`
+    // conserva sus aristas hasta la siguiente corrida del grafo.
+    const vis = signalRelationVisibility({ orgRole });
     const links = await tx.semanticLink.findMany({
       where: {
         ...(minScore !== null ? { score: { gte: minScore } } : {}),
-        OR: [{ itemAId: id }, { itemBId: id }],
+        OR: vis
+          ? [
+              { itemAId: id, itemB: vis },
+              { itemBId: id, itemA: vis },
+            ]
+          : [{ itemAId: id }, { itemBId: id }],
       },
       orderBy: { score: "desc" },
       take: limit,

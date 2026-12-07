@@ -11,10 +11,11 @@ function historySince(): Date {
 }
 
 export default async function HorizontesPage() {
-  const { userId } = await requireUserPage();
+  const { orgId, orgRole } = await requireUserPage();
+  const canEdit = orgRole === "org_admin";
   const since = historySince();
 
-  const [clusters, macroClusters, snapshots, history, orphans, unembedded] = await withOwner(userId, async (tx) => {
+  const [clusters, macroClusters, snapshots, history, orphans, unembedded] = await withOwner(orgId, async (tx) => {
     return Promise.all([
       tx.semanticCluster.findMany({
         orderBy: [{ vitality: "desc" }, { name: "asc" }],
@@ -110,7 +111,7 @@ export default async function HorizontesPage() {
       className="mx-auto flex w-full max-w-[90rem] flex-1 flex-col gap-8 px-4 py-8 sm:px-6 lg:px-10"
     >
       <MacroHorizonBoard themes={macroThemes} />
-      <HorizontesBoard payload={payload} canEdit={true} />
+      <HorizontesBoard payload={payload} canEdit={canEdit} />
     </div>
   );
 }

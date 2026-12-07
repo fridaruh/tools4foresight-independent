@@ -7,7 +7,8 @@
  * cachearse una hora entera sin riesgo de servir un dato viejo como si fuera
  * fresco — lo viejo es exactamente lo que se pidió.
  *
- * `includeMembers=true` añade la membresía señal→tema de esa corrida — puede ser
+ * `includeMembers=true` añade la membresía señal→tema de esa corrida (para un
+ * `member`, solo las señales que hoy están publicadas — ver el handler) — puede ser
  * de miles de filas, así que el endpoint ENTERO va con el bucket de rate limit
  * reducido (`expensive: true`): la decisión de rate limit se toma antes de mirar
  * los query params, así que no hay forma de aplicarla solo cuando se pide el modo
@@ -22,7 +23,8 @@
 import type { NextRequest } from "next/server";
 import { withOwner } from "@/lib/tenant-db";
 import { PublicApiError } from "@/lib/public-api-auth";
-import { handleOptions, ok, withPublicApi } from "@/lib/public-api-response";
+import { handleOptions, ok, withPublicApi, type PublicAuthContext } from "@/lib/public-api-response";
+import { seesUnpublishedSignals } from "@/lib/public-visibility";
 import {
   SNAPSHOT_MEMBER_SELECT,
   SNAPSHOT_SUMMARY_SELECT,
@@ -43,7 +45,7 @@ const MEMBERS_CAP = 5000;
 async function handler(
   request: NextRequest,
   ctx: { params: Promise<{ id: string }> },
-  { ownerId }: { ownerId: string; keyId: string },
+  { ownerId, orgRole }: PublicAuthContext,
 ) {
   // Next 16: `params` es una Promise.
   const { id } = await ctx.params;
@@ -80,12 +82,31 @@ async function handler(
       return { snapshot, themes, members: undefined, truncated: false };
     }
 
-    const rows = await tx.graphSnapshotMember.findMany({
-      where: { snapshotId: id, ownerId },
-      select: SNAPSHOT_MEMBER_SELECT,
-      orderBy: [{ vitality: "desc" }, { itemId: "desc" }],
-      take: MEMBERS_CAP + 1,
-    });
+    // Visibilidad por rol (public-visibility.ts). `graph_snapshot_members` no
+    // tiene relación Prisma con `liked_items` (es una foto: guarda el id aunque
+    // la señal ya no exista), así que para un `member` el cruce va en SQL: solo
+    // miembros cuya señal existe HOY y está publicada. La corrida del grafo solo
+    // mete publicadas, pero una señal pudo volver a `pending` después, y su id
+    // aquí le confirmaría a un member que existe. El filtro va en la consulta y
+    // no después, para que `MEMBERS_CAP`/`truncated` cuenten lo que se devuelve.
+    // Raw SQL dentro de `withOwner` y con `owner_id` en ambas tablas (CLAUDE.md §1).
+    const rows = seesUnpublishedSignals({ orgRole })
+      ? await tx.graphSnapshotMember.findMany({
+          where: { snapshotId: id, ownerId },
+          select: SNAPSHOT_MEMBER_SELECT,
+          orderBy: [{ vitality: "desc" }, { itemId: "desc" }],
+          take: MEMBERS_CAP + 1,
+        })
+      : await tx.$queryRaw<{ itemId: string; clusterId: string | null; vitality: number }[]>`
+          SELECT m.item_id AS "itemId", m.cluster_id AS "clusterId", m.vitality AS "vitality"
+          FROM graph_snapshot_members m
+          JOIN liked_items li ON li.id = m.item_id AND li.owner_id = ${ownerId}
+          WHERE m.snapshot_id = ${id}
+            AND m.owner_id = ${ownerId}
+            AND li.publish_status = 'published'
+          ORDER BY m.vitality DESC, m.item_id DESC
+          LIMIT ${MEMBERS_CAP + 1}
+        `;
     const truncated = rows.length > MEMBERS_CAP;
     const members = (truncated ? rows.slice(0, MEMBERS_CAP) : rows).map(toSnapshotMember);
 
