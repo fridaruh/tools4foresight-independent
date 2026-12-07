@@ -58,6 +58,30 @@ La única lectura sin `userId` es la del `keyHash`, y ese hash ES la credencial.
 `scripts/qa-tenant-isolation.ts` verifica que la lista de tablas sin política sea
 exactamente la declarada, para que ninguna excepción sea un hueco silencioso.
 
+**FKs internas del banco: compuestas por dueño.** Toda FK entre tablas de tenant es
+`(owner_id, <col>) REFERENCES <tabla>(owner_id, id)` (sobre un `UNIQUE (owner_id, id)`
+en la referenciada), así que Postgres rechaza una referencia a una fila de otra
+organización aunque el id exista: las FKs se validan sin RLS y antes eran el hueco.
+Para columnas nullable la acción es `ON DELETE SET NULL (<col>)` — nunca `SET NULL`
+a secas, que anularía `owner_id`. Prisma avisa "SetNull con campo requerido" en esas
+dos relaciones: es esperado. Una FK nueva entre tablas de tenant sigue el mismo patrón
+(ver migración `20261208000000_isolation_hardening`). Excepción deliberada:
+`graph_snapshot_members.item_id` / `cluster_id` no tienen FK (el snapshot es historia y
+sobrevive al borrado de la señal).
+
+**Acceso cross-tenant = `withPlatformBypass(fn)`, y es un ROL, no un GUC.** Las
+políticas ya NO aceptan `app.bypass_rls`; `set_config('app.bypass_rls','on',true)` no
+hace nada. Ver todos los bancos solo es posible como el rol `t4f_platform` (política
+`platform_bypass ... TO t4f_platform`), al que `withPlatformBypass` se conecta con su
+propia credencial, `PLATFORM_DATABASE_URL` (crear con `npm run db:app-role`). `t4f_app`
+NO es miembro de `t4f_platform` — no lo hagas miembro nunca (con la membresía, cualquier
+SQL podría hacer `SET ROLE` y saltarse RLS). Lo que esto NO cubre: quien controle el
+proceso tiene las dos credenciales; y todo lo que corre dentro de `withPlatformBypass`
+ve todos los bancos, así que ahí nunca va SQL armado con input del usuario. Usos
+legítimos: crear/sembrar una org, panel/scripts de plataforma, dispatcher de crons.
+Una tabla de tenant nueva necesita las DOS políticas (`tenant_isolation` y
+`platform_bypass`).
+
 `memberships` y `organizations` siguen el mismo argumento: `resolveMembership()`
 (`src/lib/organizations.ts`) es el query que traduce persona → organización para
 TODA request (cookie o `Bearer`); su resultado ES el `app.owner_id`, así que no

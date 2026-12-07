@@ -1,4 +1,5 @@
 import { ollamaChat, withOneRetry } from "@/lib/ollama";
+import type { TelemetryBase } from "@/lib/telemetry";
 
 // Mismo patrón de lotes que pestel-classify.ts, prompt aparte: las etiquetas son
 // texto libre (sin catálogo detrás), no una clasificación contra un enum fijo.
@@ -93,18 +94,25 @@ function normalizeTags(raw: unknown): string[] {
   return tags;
 }
 
-export async function tagsGenerateBatch(items: TagsGenerateInput[]): Promise<TagsGenerateResult[]> {
+export async function tagsGenerateBatch(
+  items: TagsGenerateInput[],
+  telemetry?: TelemetryBase,
+): Promise<TagsGenerateResult[]> {
   if (items.length === 0) return [];
-  return withOneRetry(() => requestBatch(items));
+  return withOneRetry(() => requestBatch(items, telemetry));
 }
 
-async function requestBatch(items: TagsGenerateInput[]): Promise<TagsGenerateResult[]> {
+async function requestBatch(
+  items: TagsGenerateInput[],
+  telemetry?: TelemetryBase,
+): Promise<TagsGenerateResult[]> {
   const content = await ollamaChat({
     system: buildSystemPrompt(),
     user: `Genera etiquetas para estos ${items.length} items:\n\n${items.map(renderItem).join("\n\n")}`,
     format: RESULT_SCHEMA,
     temperature: 0.2,
     timeoutMs: REQUEST_TIMEOUT_MS,
+    telemetry: telemetry && { ...telemetry, operation: "tags" },
   });
 
   const results = parseResults(content);

@@ -1,6 +1,7 @@
 import type { Category } from "@/generated/prisma/client";
 import { fallbackCategory } from "@/lib/categories";
 import { ollamaChat, withOneRetry } from "@/lib/ollama";
+import type { TelemetryBase } from "@/lib/telemetry";
 
 // Un solo item puede tener poco texto (un tweet suelto) o bastante (tweet + titulo +
 // descripcion del link). Se clasifican en lotes para no hacer una llamada por like:
@@ -115,18 +116,20 @@ function parseResults(raw: string): RawResult[] {
 export async function categorizeBatch(
   items: CategorizationInput[],
   categories: Category[],
+  telemetry?: TelemetryBase,
 ): Promise<CategorizationResult[]> {
   if (items.length === 0) return [];
 
   // Un lote se pierde entero cuando el modelo trunca el JSON a medias (visto ~1 de cada
   // 40 lotes: "Unterminated fractional number"). Reintentar una vez recupera la mayoria
   // sin volver a leerlos de la DB en la siguiente corrida.
-  return withOneRetry(() => requestBatch(items, categories));
+  return withOneRetry(() => requestBatch(items, categories, telemetry));
 }
 
 async function requestBatch(
   items: CategorizationInput[],
   categories: Category[],
+  telemetry?: TelemetryBase,
 ): Promise<CategorizationResult[]> {
   const content = await ollamaChat({
     system: buildSystemPrompt(categories),
@@ -136,6 +139,7 @@ async function requestBatch(
     // variedad, y asi una recorrida repetida es reproducible.
     temperature: 0,
     timeoutMs: REQUEST_TIMEOUT_MS,
+    telemetry: telemetry && { ...telemetry, operation: "categorize" },
   });
 
   const results = parseResults(content);

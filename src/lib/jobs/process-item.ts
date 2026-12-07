@@ -121,6 +121,7 @@ export async function processSingleItem(ownerId: string, id: string) {
           },
         ],
         categories,
+        { ownerId, signalId: id },
       );
       if (result) {
         await write((tx) =>
@@ -146,9 +147,10 @@ export async function processSingleItem(ownerId: string, id: string) {
   //     no aplica esa ventana — solo respeta lo editado a mano, igual que categoria.
   if (item.pestel.length === 0 && item.pestelSource !== "manual") {
     try {
-      const [result] = await pestelClassifyBatch([
-        { tweetId: item.tweetId, tweetText: item.tweetText, contentTitle, contentDescription },
-      ]);
+      const [result] = await pestelClassifyBatch(
+        [{ tweetId: item.tweetId, tweetText: item.tweetText, contentTitle, contentDescription }],
+        { ownerId, signalId: id },
+      );
       if (result) {
         await write((tx) =>
           tx.likedItem.updateMany({
@@ -174,7 +176,7 @@ export async function processSingleItem(ownerId: string, id: string) {
     let tldr = item.tldr;
 
     if (tldr === null && item.tldrSource !== "manual") {
-      tldr = await generateTldr(source, prompts.tldr);
+      tldr = await generateTldr(source, prompts.tldr, { ownerId, signalId: id });
       await write((tx) =>
         tx.likedItem.updateMany({
           where: { id, ownerId, tldr: null, tldrSource: { not: "manual" } },
@@ -186,7 +188,7 @@ export async function processSingleItem(ownerId: string, id: string) {
     let impact = item.impact;
 
     if (impact === null && item.impactSource !== "manual") {
-      impact = await generateImpact(source, prompts.impact);
+      impact = await generateImpact(source, prompts.impact, { ownerId, signalId: id });
       await write((tx) =>
         tx.likedItem.updateMany({
           where: { id, ownerId, impact: null, impactSource: { not: "manual" } },
@@ -198,7 +200,7 @@ export async function processSingleItem(ownerId: string, id: string) {
     let whyMatters = item.whyMatters;
 
     if (impact !== null && whyMatters === null && item.whyMattersSource !== "manual") {
-      whyMatters = await generateWhyMatters(source, impact, prompts.whyMatters);
+      whyMatters = await generateWhyMatters(source, impact, prompts.whyMatters, { ownerId, signalId: id });
       await write((tx) =>
         tx.likedItem.updateMany({
           where: { id, ownerId, whyMatters: null, whyMattersSource: { not: "manual" } },

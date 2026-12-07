@@ -139,6 +139,8 @@ Fuera de `withOwner`, las políticas devuelven 0 filas.
 
 **Rol de la app:** `DATABASE_URL` debe usar el rol `t4f_app` (sin `BYPASSRLS`). Si apunta a `neondb_owner` (que sí tiene bypass), el RLS desaparece en silencio. Script: `npm run db:app-role`.
 
+**Rol de plataforma:** `withPlatformBypass` se conecta con `PLATFORM_DATABASE_URL` (rol `t4f_platform`, el único al que la política `platform_bypass` deja ver todos los bancos). `t4f_app` no es miembro de ese rol; el GUC `app.bypass_rls` ya no hace nada. El mismo script lo crea y le pone contraseña.
+
 ## QA
 
 ```bash

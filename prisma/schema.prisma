@@ -271,9 +271,26 @@ model UsageEvent {
   tokensOut Int?     @map("tokens_out")
   createdAt DateTime @default(now()) @map("created_at")
 
+  // Telemetría (Fase 2). Todo nullable salvo `status`, para no romper filas viejas.
+  // ollama | openai | anthropic | typesafe | x | fetch
+  provider         String? @map("provider")
+  model            String? @map("model")
+  // categorize | pestel | analyze | impact | tags | embed | cluster_naming | horizon | jev | other
+  operation        String? @map("operation")
+  // Sin FK: el evento sobrevive al borrado de la señal / de la corrida.
+  signalId         String? @map("signal_id")
+  jobRunId         String? @map("job_run_id")
+  cacheReadTokens  Int?    @map("cache_read_tokens")
+  cacheWriteTokens Int?    @map("cache_write_tokens")
+  latencyMs        Int?    @map("latency_ms")
+  // ok | error
+  status           String  @default("ok") @map("status")
+
   owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
   @@index([ownerId, createdAt(sort: Desc)])
+  @@index([ownerId, signalId])
+  @@index([createdAt])
   @@map("usage_events")
 }
 
@@ -491,8 +508,14 @@ model LikedItem {
   embeddingHash String?                      @map("embedding_hash")
   embeddedAt    DateTime?                    @map("embedded_at")
 
+  // FK COMPUESTA (owner_id, cluster_id) -> semantic_clusters(owner_id, id): el tema
+  // tiene que ser de la MISMA organización (migración `_isolation_hardening`). En
+  // la base es `ON DELETE SET NULL (cluster_id)` (Postgres 15+): solo se anula
+  // cluster_id, nunca owner_id. Prisma no sabe expresar la lista de columnas y
+  // avisa ("SetNull con campo requerido"); el aviso es esperado e inofensivo: con
+  // relationMode = foreignKeys la acción la ejecuta Postgres, no Prisma.
   clusterId String?          @map("cluster_id")
-  cluster   SemanticCluster? @relation(fields: [clusterId], references: [id], onDelete: SetNull)
+  cluster   SemanticCluster? @relation(fields: [ownerId, clusterId], references: [ownerId, id], onDelete: SetNull)
 
   // Vitalidad de la señal: 0.5^(días desde likedAt/30), reanimada por vecinas
   // recientes. Vida media 30 días (decisión de Frida).
@@ -507,6 +530,9 @@ model LikedItem {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  // Destino de las FKs compuestas por dueño (semantic_links, liked_item_custom_fields):
+  // redundante como unicidad (id ya es PK), existe para que la FK exija "misma org".
+  @@unique([ownerId, id])
   @@unique([ownerId, tweetId])
   @@index([ownerId, likedAt(sort: Desc)])
   @@index([ownerId, category])
@@ -527,8 +553,9 @@ model SemanticLink {
   score   Float
 
   owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  itemA LikedItem    @relation("SemanticLinkA", fields: [itemAId], references: [id], onDelete: Cascade)
-  itemB LikedItem    @relation("SemanticLinkB", fields: [itemBId], references: [id], onDelete: Cascade)
+  // FKs compuestas por dueño: las dos puntas son señales de la MISMA organización.
+  itemA LikedItem    @relation("SemanticLinkA", fields: [ownerId, itemAId], references: [ownerId, id], onDelete: Cascade)
+  itemB LikedItem    @relation("SemanticLinkB", fields: [ownerId, itemBId], references: [ownerId, id], onDelete: Cascade)
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -576,8 +603,10 @@ model SemanticCluster {
   // demasiados para mostrarlos sueltos (PLAN Horizontes, 2026-08-23). Se recalcula
   // entero en cada corrida del grafo — no tiene linaje propio, a diferencia de
   // SemanticCluster.
+  // FK compuesta (owner_id, macro_cluster_id), `ON DELETE SET NULL (macro_cluster_id)`
+  // en la base. Mismo aviso esperado de Prisma que `LikedItem.cluster`.
   macroClusterId String?       @map("macro_cluster_id")
-  macroCluster   MacroCluster? @relation(fields: [macroClusterId], references: [id], onDelete: SetNull)
+  macroCluster   MacroCluster? @relation(fields: [ownerId, macroClusterId], references: [ownerId, id], onDelete: SetNull)
 
   owner     Organization           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   items     LikedItem[]
@@ -585,6 +614,10 @@ model SemanticCluster {
 
   createdAt DateTime @default(now()) @map("created_at")
 
+  // Destino de las FKs compuestas por dueño (liked_items.cluster_id,
+  // graph_snapshot_clusters.cluster_id). Redundante como unicidad (id ya es PK);
+  // existe para que una FK pueda exigir "mismo owner_id".
+  @@unique([ownerId, id])
   @@index([ownerId])
   @@index([ownerId, membersHash])
   @@index([macroClusterId])
@@ -609,6 +642,7 @@ model MacroCluster {
 
   createdAt DateTime @default(now()) @map("created_at")
 
+  @@unique([ownerId, id])
   @@index([ownerId])
   @@map("macro_clusters")
 }
@@ -630,6 +664,7 @@ model GraphSnapshot {
   clusters GraphSnapshotCluster[]
   members  GraphSnapshotMember[]
 
+  @@unique([ownerId, id])
   @@index([ownerId, takenAt(sort: Desc)])
   @@map("graph_snapshots")
 }
@@ -653,8 +688,8 @@ model GraphSnapshotCluster {
   horizonSuggested String? @map("horizon_suggested")
 
   owner    Organization    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  snapshot GraphSnapshot   @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
-  cluster  SemanticCluster @relation(fields: [clusterId], references: [id], onDelete: Cascade)
+  snapshot GraphSnapshot   @relation(fields: [ownerId, snapshotId], references: [ownerId, id], onDelete: Cascade)
+  cluster  SemanticCluster @relation(fields: [ownerId, clusterId], references: [ownerId, id], onDelete: Cascade)
 
   @@unique([snapshotId, clusterId])
   @@index([ownerId])
@@ -671,8 +706,14 @@ model GraphSnapshotMember {
   vitality   Float
 
   owner    Organization  @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  snapshot GraphSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  snapshot GraphSnapshot @relation(fields: [ownerId, snapshotId], references: [ownerId, id], onDelete: Cascade)
 
+  // `itemId` y `clusterId` NO llevan FK, a propósito: un snapshot es una FOTO
+  // histórica (la serie temporal de /horizontes y de la API pública). Si una señal
+  // se borra después, su fila aquí se conserva — el endpoint de snapshots ya cruza
+  // contra `liked_items` cuando necesita saber si la señal existe hoy. Una FK con
+  // CASCADE reescribiría la historia; una con SET NULL rompería la PK. Lo que sí
+  // se garantiza: la fila es del mismo dueño que su snapshot (FK compuesta).
   @@id([snapshotId, itemId])
   @@index([ownerId])
   @@map("graph_snapshot_members")
@@ -698,7 +739,7 @@ model LikedItemCustomField {
   id          String    @id @default(uuid())
   ownerId     String    @map("owner_id")
   likedItemId String    @map("liked_item_id")
-  likedItem   LikedItem @relation(fields: [likedItemId], references: [id], onDelete: Cascade)
+  likedItem   LikedItem @relation(fields: [ownerId, likedItemId], references: [ownerId, id], onDelete: Cascade)
   fieldKey    String    @map("field_key")
   fieldValue  String?   @map("field_value")
   createdAt   DateTime  @default(now()) @map("created_at")

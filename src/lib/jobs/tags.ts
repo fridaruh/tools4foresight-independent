@@ -48,7 +48,7 @@ export const runTags: JobFn = async (ctx) => {
   async function runBatch(batch: TagsGenerateInput[]) {
     attempted += batch.length;
     try {
-      const results = await tagsGenerateBatch(batch);
+      const results = await tagsGenerateBatch(batch, { ownerId: ctx.ownerId, jobRunId: ctx.runId });
 
       // Escritura corta, sin llamadas de red de por medio (Ollama ya terminó arriba).
       const writes = await withOwner(ctx.ownerId, (tx) =>

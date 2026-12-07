@@ -5,6 +5,8 @@ import { isXCreditsDepleted } from "@/lib/platform-flags";
 import { AdminTenantsTable, type AdminTenantDTO } from "@/components/AdminTenantsTable";
 import { AdminXCreditsFlag } from "@/components/AdminXCreditsFlag";
 import { AdminCreateOrganizationForm } from "@/components/AdminCreateOrganizationForm";
+import { AdminConsumoSection } from "@/components/AdminConsumoSection";
+import { currentMonth, getPlatformMonth } from "@/lib/telemetry-report";
 
 export const dynamic = "force-dynamic";
 
@@ -16,8 +18,16 @@ export const dynamic = "force-dynamic";
  * Todo sale de `withPlatformBypass`: es la única forma legítima de ver todos
  * los tenants a la vez (ver src/lib/tenant-db.ts).
  */
-export default async function AdminPage() {
+export default async function AdminPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ mes?: string }>;
+}) {
   await requirePlatformAdminPage();
+  const { mes } = await searchParams;
+  const current = currentMonth();
+  const month = mes && /^\d{4}-(0[1-9]|1[0-2])$/.test(mes) ? mes : current;
+  const consumo = await getPlatformMonth(month);
 
   const [{ totals, tenants }, xCreditsDepleted] = await Promise.all([
     withPlatformBypass((tx) => getAdminOverview(tx)),
@@ -74,6 +84,8 @@ export default async function AdminPage() {
       </section>
 
       <AdminXCreditsFlag initialDepleted={xCreditsDepleted} />
+
+      <AdminConsumoSection report={consumo} current={current} />
 
       <section className="flex flex-col gap-3">
         <h2 className="section-heading text-ink">Nueva organización</h2>

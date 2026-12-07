@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 import { ollamaChat, withOneRetry } from "@/lib/ollama";
+import type { TelemetryBase } from "@/lib/telemetry";
 
 // Cuantas señales necesita una comunidad para ser un tema con nombre. Por debajo
 // de esto el grupo no da para bautizarlo y sus nodos quedan "sin tema" (gris).
@@ -86,7 +87,10 @@ const NAME_SCHEMA = {
   required: ["name", "summary"],
 } as const;
 
-export async function nameCluster(members: GraphNode[]): Promise<{ name: string; summary: string }> {
+export async function nameCluster(
+  members: GraphNode[],
+  telemetry?: TelemetryBase,
+): Promise<{ name: string; summary: string }> {
   const sample = members.slice(0, MAX_MEMBERS_IN_PROMPT);
   const listing = sample
     .map((m, i) => {
@@ -108,6 +112,7 @@ Reglas:
       format: NAME_SCHEMA,
       temperature: 0,
       timeoutMs: NAME_TIMEOUT_MS,
+      telemetry: telemetry && { ...telemetry, operation: "cluster_naming" },
     }),
   );
 
@@ -182,7 +187,11 @@ function parseGroups(raw: string): RawGroup[] {
  * uno en más de un grupo, o devuelve más grupos de los pedidos, se corrige acá:
  * nunca debe perderse un tema fino ni terminar en dos macro-temas a la vez.
  */
-export async function groupClusters(clusters: MacroInput[], maxGroups: number): Promise<MacroGroup[]> {
+export async function groupClusters(
+  clusters: MacroInput[],
+  maxGroups: number,
+  telemetry?: TelemetryBase,
+): Promise<MacroGroup[]> {
   if (clusters.length <= maxGroups) {
     // Nada que agrupar: cada tema fino es su propio "macro-tema" de 1.
     return clusters.map((c) => ({ name: c.name, summary: c.summary, memberIds: [c.id] }));
@@ -206,6 +215,7 @@ Reglas:
       format: GROUP_SCHEMA,
       temperature: 0,
       timeoutMs: GROUP_TIMEOUT_MS,
+      telemetry: telemetry && { ...telemetry, operation: "cluster_naming" },
     }),
   );
 

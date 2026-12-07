@@ -80,7 +80,11 @@ export async function reserveQuota(
   return reserved.length > 0;
 }
 
-/** Registra una llamada externa (auditoría de costo por tenant). */
+/**
+ * Registra una llamada externa simple (hoy solo las páginas de X). Las llamadas a
+ * LLM/embeddings con tokens y latencia van por `recordProviderCall`
+ * (src/lib/telemetry.ts), que abre su propia transacción.
+ */
 export async function recordUsage(
   tx: TenantTx,
   ownerId: string,
@@ -94,6 +98,9 @@ export async function recordUsage(
       ownerId,
       kind,
       units,
+      // Las filas viejas de X/fetch quedan etiquetadas por proveedor para el panel.
+      provider: kind === "x_page" ? "x" : kind === "fetch" ? "fetch" : null,
+      operation: kind === "x_page" || kind === "fetch" ? "other" : null,
       tokensIn: tokensIn ?? null,
       tokensOut: tokensOut ?? null,
     },

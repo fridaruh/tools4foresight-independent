@@ -43,6 +43,9 @@ jobs:
           npm run db:app-role 2>/dev/null || true
           npx prisma generate
           npx prisma migrate deploy
+          # withPlatformBypass se conecta como t4f_platform (la migración
+          # `_isolation_hardening` lo crea NOLOGIN). Contraseña fija solo en CI.
+          psql "$DIRECT_URL" -c "ALTER ROLE t4f_platform LOGIN PASSWORD 'platform_ci'"
 
       - name: Generate Prisma types
         run: npx prisma generate
@@ -60,6 +63,7 @@ jobs:
         env:
           DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/test_db"
           DIRECT_URL: "postgresql://postgres:postgres@localhost:5432/test_db"
+          PLATFORM_DATABASE_URL: "postgresql://t4f_platform:platform_ci@localhost:5432/test_db"
           # Dummy values for optional env vars
           X_OAUTH_CLIENT_ID: "test"
           X_OAUTH_CLIENT_SECRET: "test"

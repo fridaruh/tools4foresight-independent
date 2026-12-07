@@ -1,4 +1,5 @@
 import { ollamaChat, withOneRetry } from "@/lib/ollama";
+import type { TelemetryBase } from "@/lib/telemetry";
 import { TARGET_WORDS } from "@/lib/analysis-prompts";
 
 /**
@@ -36,7 +37,11 @@ function renderSource(item: AnalysisInput): string {
 // Ollama.
 
 /** TL;DR de ~100 palabras sobre lo que trata el material. Primera columna de la tabla. */
-export async function generateTldr(item: AnalysisInput, systemPrompt: string): Promise<string> {
+export async function generateTldr(
+  item: AnalysisInput,
+  systemPrompt: string,
+  telemetry?: TelemetryBase,
+): Promise<string> {
   const content = await withOneRetry(() =>
     ollamaChat({
       system: systemPrompt,
@@ -45,6 +50,7 @@ export async function generateTldr(item: AnalysisInput, systemPrompt: string): P
 Escribe el TL;DR de qué trata. Máximo 100 palabras.`,
       temperature: 0.2,
       timeoutMs: ANALYSIS_TIMEOUT_MS,
+      telemetry: telemetry && { ...telemetry, operation: "analyze" },
     }),
   );
   return content.trim();
@@ -54,7 +60,11 @@ Escribe el TL;DR de qué trata. Máximo 100 palabras.`,
  * La pregunta es de Frida, literal: es el criterio con el que quiere leer sus likes, no
  * una parafrasis nuestra. Si se reescribe, cambia el corpus de respuestas ya generadas.
  */
-export async function generateImpact(item: AnalysisInput, systemPrompt: string): Promise<string> {
+export async function generateImpact(
+  item: AnalysisInput,
+  systemPrompt: string,
+  telemetry?: TelemetryBase,
+): Promise<string> {
   const content = await withOneRetry(() =>
     ollamaChat({
       system: systemPrompt,
@@ -63,6 +73,7 @@ export async function generateImpact(item: AnalysisInput, systemPrompt: string):
 ¿Esto qué impacto tiene al desarrollo de la Inteligencia Artificial, la manera en la que se mueve la política de los países, el poder geopolítico o la manera en la que interactuamos los seres humanos con otros o nos autopercibimos? Responde en ${TARGET_WORDS} palabras.`,
       temperature: 0.2,
       timeoutMs: ANALYSIS_TIMEOUT_MS,
+      telemetry: telemetry && { ...telemetry, operation: "impact" },
     }),
   );
   return content.trim();
@@ -72,6 +83,7 @@ export async function generateWhyMatters(
   item: AnalysisInput,
   impact: string,
   systemPrompt: string,
+  telemetry?: TelemetryBase,
 ): Promise<string> {
   const content = await withOneRetry(() =>
     ollamaChat({
@@ -85,6 +97,7 @@ ${impact}
 ¿Por qué importa?`,
       temperature: 0.2,
       timeoutMs: ANALYSIS_TIMEOUT_MS,
+      telemetry: telemetry && { ...telemetry, operation: "analyze" },
     }),
   );
   return content.trim();

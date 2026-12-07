@@ -51,7 +51,7 @@ export const runPestel: JobFn = async (ctx) => {
   async function runBatch(batch: PestelClassifyInput[]) {
     attempted += batch.length;
     try {
-      const results = await pestelClassifyBatch(batch);
+      const results = await pestelClassifyBatch(batch, { ownerId: ctx.ownerId, jobRunId: ctx.runId });
 
       // Escritura corta: los updateMany van todos dentro de la misma withOwner breve,
       // sin llamadas de red de por medio (la de Ollama ya terminó arriba).

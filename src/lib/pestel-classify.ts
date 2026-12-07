@@ -1,5 +1,6 @@
 import { PESTEL_DIMENSIONS, normalizePestel } from "@/config/pestel";
 import { ollamaChat, withOneRetry } from "@/lib/ollama";
+import type { TelemetryBase } from "@/lib/telemetry";
 
 // Mismo patron de lotes que categorize.ts, prompt aparte a proposito: no se toca el
 // prompt de categoria (bien afinado, ver comentarios ahi) para clasificar algo
@@ -84,18 +85,23 @@ function parseResults(raw: string): RawResult[] {
 
 export async function pestelClassifyBatch(
   items: PestelClassifyInput[],
+  telemetry?: TelemetryBase,
 ): Promise<PestelClassifyResult[]> {
   if (items.length === 0) return [];
-  return withOneRetry(() => requestBatch(items));
+  return withOneRetry(() => requestBatch(items, telemetry));
 }
 
-async function requestBatch(items: PestelClassifyInput[]): Promise<PestelClassifyResult[]> {
+async function requestBatch(
+  items: PestelClassifyInput[],
+  telemetry?: TelemetryBase,
+): Promise<PestelClassifyResult[]> {
   const content = await ollamaChat({
     system: buildSystemPrompt(),
     user: `Clasifica estos ${items.length} items:\n\n${items.map(renderItem).join("\n\n")}`,
     format: RESULT_SCHEMA,
     temperature: 0,
     timeoutMs: REQUEST_TIMEOUT_MS,
+    telemetry: telemetry && { ...telemetry, operation: "pestel" },
   });
 
   const results = parseResults(content);

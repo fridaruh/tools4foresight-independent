@@ -34,6 +34,18 @@
  *      datos tiene su org unipersonal (id = su id) con membresía `org_admin`.
  *   6. Cascade: borrar una org se lleva su banco entero y no toca otra; borrar una
  *      persona no borra ningún banco.
+ *   7. Endurecimiento (migración `20261208000000_isolation_hardening`):
+ *      a. FKs compuestas por dueño: desde withOwner(A), un semantic_link, un
+ *         custom field, un liked_items.cluster_id, un macro_cluster_id o un
+ *         snapshot member que apunte a una fila de B falla por FK (y el catálogo
+ *         tiene exactamente las FKs compuestas esperadas, con SET NULL (col)).
+ *      b. `set_config('app.bypass_rls','on',true)` desde t4f_app ya no deja ver
+ *         nada ajeno; t4f_app no puede hacer SET ROLE a t4f_platform; ninguna
+ *         política menciona bypass_rls y cada tabla de tenant tiene
+ *         `platform_bypass TO t4f_platform`.
+ *      c. withPlatformBypass corre como t4f_platform y ve los dos bancos en las 16
+ *         tablas.
+ *      d. Cero señales con enlace PDF en toda la base.
  *
  * El check de "sin contexto" es la prueba de fuego: si devuelve filas, es que
  * DATABASE_URL apunta a un rol con BYPASSRLS (en Neon, `neondb_owner`) y la
@@ -552,6 +564,291 @@ async function checkMigrationIntegrity(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// 7. Endurecimiento: FKs compuestas, bypass por rol, señales PDF
+// ---------------------------------------------------------------------------
+
+const PLATFORM_ROLE = "t4f_platform";
+
+/** `true` si el error es una violación de FK (Prisma P2003 o el 23503 de Postgres). */
+function isFkViolation(error: unknown): boolean {
+  const e = error as { code?: unknown; message?: unknown; meta?: unknown } | null;
+  const text = `${String(e?.code ?? "")} ${String(e?.message ?? "")} ${JSON.stringify(e?.meta ?? "")}`;
+  return /P2003|23503|foreign key/i.test(text);
+}
+
+/** Corre `fn` esperando que Postgres la rechace por FK. Devuelve el detalle si no. */
+async function expectFkViolation(fn: () => Promise<unknown>): Promise<{ ok: boolean; detail: string }> {
+  try {
+    await fn();
+    return { ok: false, detail: "se aceptó: la referencia cruzada entró" };
+  } catch (error) {
+    return isFkViolation(error)
+      ? { ok: true, detail: "" }
+      : { ok: false, detail: `falló, pero no por FK: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/**
+ * 7a. Desde withOwner(A), referencias a filas de B. RLS no las frena (el WITH
+ * CHECK mira el owner_id de la fila NUEVA, que es A, y las FKs se validan sin
+ * RLS): lo único que las frena es la FK compuesta. Que las mismas inserciones con
+ * ids propios funcionen ya lo prueba `seedFullBank`.
+ */
+async function checkCompositeFks(A: string, B: string, itemsA: string[], itemsB: string[]): Promise<void> {
+  const bRefs = await withPlatformBypass(async (tx) => ({
+    cluster: await tx.semanticCluster.findFirst({ where: { ownerId: B }, select: { id: true } }),
+    macro: await tx.macroCluster.findFirst({ where: { ownerId: B }, select: { id: true } }),
+    snapshot: await tx.graphSnapshot.findFirst({ where: { ownerId: B }, select: { id: true } }),
+  }));
+  const aCluster = await withOwner(A, (tx) => tx.semanticCluster.findFirst({ select: { id: true } }));
+  if (!bRefs.cluster || !bRefs.macro || !bRefs.snapshot || !aCluster) {
+    check("7a: fixtures de B (tema, macro-tema, snapshot) y tema de A existen", false, JSON.stringify(bRefs));
+    return;
+  }
+
+  const link = await expectFkViolation(() =>
+    withOwner(A, (tx) =>
+      tx.semanticLink.create({ data: { ownerId: A, itemAId: itemsA[0], itemBId: itemsB[0], score: 0.5 } }),
+    ),
+  );
+  check("withOwner(A) no puede crear un semantic_link hacia una señal de B (FK compuesta)", link.ok, link.detail);
+
+  const field = await expectFkViolation(() =>
+    withOwner(A, (tx) =>
+      tx.likedItemCustomField.create({
+        data: { ownerId: A, likedItemId: itemsB[0], fieldKey: "qa_intruso", fieldValue: "x" },
+      }),
+    ),
+  );
+  check("withOwner(A) no puede colgar un custom field de una señal de B (FK compuesta)", field.ok, field.detail);
+
+  const clusterRef = await expectFkViolation(() =>
+    withOwner(A, (tx) =>
+      tx.$executeRaw`UPDATE liked_items SET cluster_id = ${bRefs.cluster!.id} WHERE id = ${itemsA[0]} AND owner_id = ${A}`,
+    ),
+  );
+  check("withOwner(A) no puede poner una señal suya en un tema de B (liked_items.cluster_id)", clusterRef.ok, clusterRef.detail);
+
+  const macroRef = await expectFkViolation(() =>
+    withOwner(A, (tx) =>
+      tx.semanticCluster.updateMany({ where: { id: aCluster.id }, data: { macroClusterId: bRefs.macro!.id } }),
+    ),
+  );
+  check("withOwner(A) no puede colgar un tema suyo de un macro-tema de B", macroRef.ok, macroRef.detail);
+
+  const memberRef = await expectFkViolation(() =>
+    withOwner(A, (tx) =>
+      tx.graphSnapshotMember.create({
+        data: { ownerId: A, snapshotId: bRefs.snapshot!.id, itemId: itemsA[1], vitality: 1 },
+      }),
+    ),
+  );
+  check("withOwner(A) no puede meter un snapshot member en un snapshot de B", memberRef.ok, memberRef.detail);
+
+  // Catálogo: las 8 FKs compuestas, con su acción; ninguna de las viejas de una columna.
+  const expected: Array<{ name: string; cols: string; ref: string; del: string; setcols: string | null }> = [
+    { name: "liked_items_owner_id_cluster_id_fkey", cols: "owner_id,cluster_id", ref: "semantic_clusters", del: "n", setcols: "cluster_id" },
+    { name: "semantic_links_owner_id_item_a_id_fkey", cols: "owner_id,item_a_id", ref: "liked_items", del: "c", setcols: null },
+    { name: "semantic_links_owner_id_item_b_id_fkey", cols: "owner_id,item_b_id", ref: "liked_items", del: "c", setcols: null },
+    { name: "semantic_clusters_owner_id_macro_cluster_id_fkey", cols: "owner_id,macro_cluster_id", ref: "macro_clusters", del: "n", setcols: "macro_cluster_id" },
+    { name: "graph_snapshot_clusters_owner_id_snapshot_id_fkey", cols: "owner_id,snapshot_id", ref: "graph_snapshots", del: "c", setcols: null },
+    { name: "graph_snapshot_clusters_owner_id_cluster_id_fkey", cols: "owner_id,cluster_id", ref: "semantic_clusters", del: "c", setcols: null },
+    { name: "graph_snapshot_members_owner_id_snapshot_id_fkey", cols: "owner_id,snapshot_id", ref: "graph_snapshots", del: "c", setcols: null },
+    { name: "liked_item_custom_fields_owner_id_liked_item_id_fkey", cols: "owner_id,liked_item_id", ref: "liked_items", del: "c", setcols: null },
+  ];
+  const fks = await prisma.$queryRaw<
+    Array<{ name: string; tbl: string; cols: string; ref: string; del: string; setcols: string | null }>
+  >`
+    SELECT c.conname::text AS name,
+           c.conrelid::regclass::text AS tbl,
+           (SELECT string_agg(a.attname::text, ',' ORDER BY k.ord)
+              FROM unnest(c.conkey) WITH ORDINALITY k(n, ord)
+              JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.n) AS cols,
+           c.confrelid::regclass::text AS ref,
+           c.confdeltype::text AS del,
+           (SELECT string_agg(a.attname::text, ',')
+              FROM pg_attribute a
+             WHERE a.attrelid = c.conrelid AND a.attnum = ANY (c.confdelsetcols)) AS setcols
+    FROM pg_constraint c
+    WHERE c.contype = 'f' AND c.connamespace = 'public'::regnamespace
+  `;
+  const wrong: string[] = [];
+  for (const e of expected) {
+    const got = fks.find((f) => f.name === e.name);
+    if (!got) {
+      wrong.push(`${e.name}: no existe`);
+    } else if (
+      got.cols !== e.cols ||
+      got.ref !== e.ref ||
+      got.del !== e.del ||
+      (got.setcols ?? null) !== e.setcols
+    ) {
+      wrong.push(`${e.name}: ${JSON.stringify(got)}`);
+    }
+  }
+  check(
+    "las 8 FKs internas del banco son compuestas por dueño, con su ON DELETE (SET NULL solo de la columna hija)",
+    wrong.length === 0,
+    wrong.join("; "),
+  );
+
+  const legacy = [
+    "liked_items_cluster_id_fkey",
+    "semantic_links_item_a_id_fkey",
+    "semantic_links_item_b_id_fkey",
+    "semantic_clusters_macro_cluster_id_fkey",
+    "graph_snapshot_clusters_snapshot_id_fkey",
+    "graph_snapshot_clusters_cluster_id_fkey",
+    "graph_snapshot_members_snapshot_id_fkey",
+    "liked_item_custom_fields_liked_item_id_fkey",
+  ].filter((n) => fks.some((f) => f.name === n));
+  check("no queda ninguna FK interna vieja de una sola columna", legacy.length === 0, legacy.join(", "));
+
+  // Ninguna FK entre dos tablas de tenant puede ser de una sola columna: si
+  // alguien agrega una nueva sin el owner_id, esto lo detecta.
+  const tenantTables = new Set(TENANT_ENTRIES.map(([, spec]) => spec.table));
+  const badSingle = fks
+    .filter((f) => tenantTables.has(f.tbl) && tenantTables.has(f.ref) && !f.cols.split(",").includes("owner_id"))
+    .map((f) => f.name);
+  check(
+    "toda FK entre tablas de tenant incluye owner_id (no hay referencias que puedan cruzar de banco)",
+    badSingle.length === 0,
+    badSingle.join(", "),
+  );
+}
+
+/**
+ * 7b. El GUC viejo ya no abre nada, y t4f_app no tiene a qué rol escalar.
+ */
+async function checkBypassClosed(A: string, B: string): Promise<void> {
+  // Sin app.owner_id: el GUC solo no debe ver NADA.
+  const blind = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.bypass_rls', 'on', true)`;
+    const out: string[] = [];
+    for (const [, spec] of TENANT_ENTRIES) {
+      const n = await countOwner(tx, spec, null);
+      if (n !== 0) out.push(`${spec.table}=${n}`);
+    }
+    return out;
+  });
+  check(
+    "t4f_app + set_config('app.bypass_rls','on',true) sin app.owner_id ve 0 filas en las 16 tablas",
+    blind.length === 0,
+    blind.join(", "),
+  );
+
+  // Con app.owner_id = A + el GUC: solo lo de A, nada de B ni de nadie más.
+  const leaks = await withOwner(A, async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.bypass_rls', 'on', true)`;
+    const out: string[] = [];
+    for (const [, spec] of TENANT_ENTRIES) {
+      const n = await countOwner(tx, spec, { op: "<>", ownerId: A });
+      if (n !== 0) out.push(`${spec.table}=${n}`);
+    }
+    const viaOrm = await tx.likedItem.count({ where: { ownerId: B } });
+    if (viaOrm !== 0) out.push(`orm liked_items(B)=${viaOrm}`);
+    return out;
+  });
+  check(
+    "withOwner(A) + set_config('app.bypass_rls','on',true) no ve filas ajenas en las 16 tablas",
+    leaks.length === 0,
+    leaks.join(", "),
+  );
+
+  // t4f_app no puede convertirse en t4f_platform desde SQL: ni con SET ROLE ni con
+  // set_config('role', …), que sí se puede llamar dentro de un SELECT.
+  for (const [label, run] of [
+    ["SET LOCAL ROLE t4f_platform", (tx: TenantTx) => tx.$executeRawUnsafe(`SET LOCAL ROLE ${PLATFORM_ROLE}`)],
+    ["set_config('role','t4f_platform',true)", (tx: TenantTx) => tx.$queryRaw`SELECT set_config('role', ${PLATFORM_ROLE}, true)`],
+  ] as const) {
+    let escalated: string | null = null;
+    try {
+      escalated = await prisma.$transaction(async (tx) => {
+        await run(tx);
+        const rows = await tx.$queryRaw<Array<{ role: string }>>`SELECT current_user::text AS role`;
+        return rows[0]?.role ?? "?";
+      });
+    } catch {
+      escalated = null;
+    }
+    check(`t4f_app no puede hacer ${label}`, escalated === null, `quedó como ${escalated}`);
+  }
+
+  const [who] = await prisma.$queryRaw<Array<{ role: string; member: boolean }>>`
+    SELECT current_user::text AS role, pg_has_role(current_user, ${PLATFORM_ROLE}, 'MEMBER') AS member
+  `;
+  check(
+    "el rol del runtime (DATABASE_URL) no es t4f_platform ni miembro de él",
+    who?.role !== PLATFORM_ROLE && who?.member === false,
+    JSON.stringify(who),
+  );
+
+  const policies = await prisma.$queryRaw<
+    Array<{ tablename: string; policyname: string; roles: string; qual: string | null; with_check: string | null }>
+  >`SELECT tablename, policyname, roles::text AS roles, qual, with_check FROM pg_policies WHERE schemaname = 'public'`;
+  const stillGuc = policies
+    .filter((p) => `${p.qual ?? ""} ${p.with_check ?? ""}`.includes("bypass_rls"))
+    .map((p) => `${p.tablename}.${p.policyname}`);
+  check("ninguna política acepta app.bypass_rls", stillGuc.length === 0, stillGuc.join(", "));
+
+  const noPlatform = TENANT_ENTRIES.filter(
+    ([, spec]) =>
+      !policies.some(
+        (p) => p.tablename === spec.table && p.policyname === "platform_bypass" && p.roles === `{${PLATFORM_ROLE}}`,
+      ),
+  ).map(([, spec]) => spec.table);
+  check(
+    "cada tabla de tenant tiene `platform_bypass` limitada al rol t4f_platform",
+    noPlatform.length === 0,
+    `sin ella: ${noPlatform.join(", ")}`,
+  );
+}
+
+/** 7c. withPlatformBypass sigue viendo todo, y lo hace como t4f_platform. */
+async function checkPlatformSeesAll(A: string, B: string): Promise<void> {
+  const res = await withPlatformBypass(async (tx) => {
+    const [who] = await tx.$queryRaw<Array<{ role: string }>>`SELECT current_user::text AS role`;
+    const missing: string[] = [];
+    for (const [, spec] of TENANT_ENTRIES) {
+      const rows = await tx.$queryRawUnsafe<CountRow[]>(
+        `SELECT count(DISTINCT "${spec.column}")::int AS count FROM "${spec.table}" WHERE "${spec.column}" IN ($1, $2)`,
+        A,
+        B,
+      );
+      if (firstCount(rows) !== 2) missing.push(`${spec.table}=${firstCount(rows)}`);
+    }
+    return { role: who?.role, missing };
+  });
+  check(`withPlatformBypass corre como ${PLATFORM_ROLE}`, res.role === PLATFORM_ROLE, `corre como ${res.role}`);
+  check(
+    "withPlatformBypass ve los bancos de A y de B en las 16 tablas",
+    res.missing.length === 0,
+    res.missing.join(", "),
+  );
+}
+
+/**
+ * 7d. Decisión de producto: ninguna señal cuyo enlace sea un PDF (en toda la base).
+ * Mismo criterio que la migración. Los patrones van como PARÁMETRO: dentro de un
+ * template literal `\.` se cocina a `.` y el regex cambiaría de significado.
+ */
+const PDF_URL_PATTERNS = [String.raw`\.pdf($|[?#])`, String.raw`[?&]format=pdf`];
+
+async function checkNoPdfSignals(): Promise<void> {
+  const [ext, fmt] = PDF_URL_PATTERNS;
+  const rows = await withPlatformBypass((tx) =>
+    tx.$queryRaw<CountRow[]>`
+      SELECT count(*)::int AS count FROM liked_items
+      WHERE content_url ~* ${ext}
+         OR content_url ~* ${fmt}
+         OR tweet_url   ~* ${ext}
+         OR tweet_url   ~* ${fmt}
+    `,
+  );
+  check("cero señales con enlace PDF en toda la base", firstCount(rows) === 0, `hay ${firstCount(rows)}`);
+}
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
@@ -659,6 +956,15 @@ async function main() {
       total === itemsA.length + itemsB.length,
       `contó ${total}`,
     );
+
+    // ── 7. Endurecimiento (isolation_hardening) ────────────────────────────
+    section("FKs compuestas por dueño");
+    await checkCompositeFks(A, B, itemsA, itemsB);
+    section("Bypass de plataforma: rol, no GUC");
+    await checkBypassClosed(A, B);
+    await checkPlatformSeesAll(A, B);
+    section("Señales con PDF");
+    await checkNoPdfSignals();
 
     // ── 3. Membresía: persona -> organización ──────────────────────────────
     section("Membresía");

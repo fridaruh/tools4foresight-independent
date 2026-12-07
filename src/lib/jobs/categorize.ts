@@ -70,7 +70,7 @@ export const runCategorize: JobFn = async (ctx) => {
     attempted += batch.length;
 
     try {
-      const results = await categorizeBatch(batch, categories);
+      const results = await categorizeBatch(batch, categories, { ownerId: ctx.ownerId, jobRunId: ctx.runId });
 
       // Escritura corta, en su propia withOwner: un solo UPDATE por lote (no una tx
       // por item) para no agotar el pool con CONCURRENCY lotes en vuelo. El

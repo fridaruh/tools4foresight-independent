@@ -81,9 +81,41 @@
  * BYPASSRLS. Si alguien apunta DATABASE_URL a `neondb_owner` (que en Neon sí tiene
  * BYPASSRLS y no se le puede quitar), la barrera 1 desaparece en silencio.
  * Ver scripts/setup-app-role.ts y scripts/qa-tenant-isolation.ts.
+ *
+ * ACCESO DE PLATAFORMA (cross-tenant) — `withPlatformBypass`:
+ *   No es un GUC. Hasta la migración `_isolation_hardening` las políticas
+ *   aceptaban `app.bypass_rls = 'on'`, y cualquier SQL que corriera como t4f_app
+ *   (un `$queryRawUnsafe` mal armado, una inyección DENTRO de una expresión:
+ *   `set_config()` es una función) podía fijarlo y leer todos los bancos. Ahora:
+ *     - `tenant_isolation` compara solo contra `app.owner_id`;
+ *     - la política `platform_bypass ... TO t4f_platform` es la única que deja ver
+ *       todo, y vale solo para el rol `t4f_platform`;
+ *     - `withPlatformBypass` abre su transacción en un pool APARTE, autenticado
+ *       como t4f_platform con su propia credencial (PLATFORM_DATABASE_URL);
+ *     - t4f_app NO es miembro de t4f_platform: `SET ROLE` y
+ *       `set_config('role', …)` fallan con "permission denied".
+ *
+ *   Modelo de amenaza, sin adornos:
+ *     ✓ Cierra: SQL arbitrario ejecutado como t4f_app —inyección, raw SQL mal
+ *       escrito, un `set_config` olvidado— ya no puede salir de su tenant. No hay
+ *       GUC, rol ni función a la que t4f_app pueda escalar desde SQL.
+ *     ✗ NO cierra: quien controle el PROCESO (RCE, dependencia comprometida, leer
+ *       variables de entorno de Vercel) tiene PLATFORM_DATABASE_URL igual que
+ *       DATABASE_URL y ve todo. Separar credenciales no protege de eso; lo que
+ *       protege es que ninguna ruta de usuario final ejecute SQL de usuario con
+ *       el cliente de plataforma.
+ *     ✗ NO cierra: un bug DENTRO de un callback de `withPlatformBypass` (p. ej.
+ *       un raw SQL inyectable en el panel de admin) corre con privilegios de
+ *       plataforma. Por eso la lista de usos legítimos de abajo es corta.
+ *   Alternativa descartada: `SET LOCAL ROLE t4f_platform` con t4f_app como
+ *   miembro. Es compatible con el pooler y no pide otra credencial, pero
+ *   cualquier SQL de t4f_app puede hacer lo mismo (incluso
+ *   `SELECT set_config('role','t4f_platform',true)` dentro de un SELECT): sería
+ *   el mismo agujero del GUC con otro nombre.
  */
+import { PrismaPg } from "@prisma/adapter-pg";
 import { prisma } from "@/lib/prisma";
-import type { Prisma } from "@/generated/prisma/client";
+import { PrismaClient, type Prisma } from "@/generated/prisma/client";
 
 /** El cliente que recibe el callback de `withOwner`: un `tx` de Prisma. */
 export type TenantTx = Prisma.TransactionClient;
@@ -130,24 +162,86 @@ export async function withOwner<T>(
   );
 }
 
+// ---------------------------------------------------------------------------
+// withPlatformBypass: el cliente de plataforma (rol t4f_platform)
+// ---------------------------------------------------------------------------
+
+/** El único rol al que la política `platform_bypass` le deja ver todos los bancos. */
+const PLATFORM_ROLE = "t4f_platform";
+
 /**
- * Corre `fn` con `app.bypass_rls = 'on'`: ve y escribe en TODOS los tenants.
+ * Pool chico: el acceso de plataforma es poco frecuente (crons, panel de admin,
+ * crear una org) y en serverless cada instancia abre el suyo.
+ */
+const PLATFORM_POOL_MAX = 3;
+
+const globalForPlatform = globalThis as unknown as {
+  platformPrisma?: PrismaClient;
+  platformRoleChecked?: boolean;
+};
+
+/**
+ * Cliente de Prisma autenticado como `t4f_platform` (PLATFORM_DATABASE_URL).
+ * Perezoso: un proceso que nunca llama a `withPlatformBypass` no abre el pool ni
+ * exige la variable. Privado a este módulo a propósito: la única puerta es
+ * `withPlatformBypass`.
+ */
+function platformPrisma(): PrismaClient {
+  if (globalForPlatform.platformPrisma) return globalForPlatform.platformPrisma;
+
+  const connectionString = process.env.PLATFORM_DATABASE_URL;
+  if (!connectionString) {
+    throw new Error(
+      "withPlatformBypass: falta PLATFORM_DATABASE_URL (rol t4f_platform, host pooled). " +
+        "Créalo con `npm run db:app-role` y ponlo en .env / Vercel.",
+    );
+  }
+  const client = new PrismaClient({
+    adapter: new PrismaPg({ connectionString, max: PLATFORM_POOL_MAX }),
+  });
+  // Se cachea también en producción (a diferencia de `prisma`): no hay HMR que
+  // proteger, pero sí evitar abrir un pool por llamada.
+  globalForPlatform.platformPrisma = client;
+  return client;
+}
+
+/**
+ * Corre `fn` en una transacción como `t4f_platform`: ve y escribe en TODOS los
+ * tenants (política `platform_bypass`). No fija `app.owner_id`.
  *
  * Usos legítimos, y ninguno más:
  *   - crear y sembrar una organización (src/lib/organizations.ts ->
  *     createOrganization / seed-tenant.ts), cuando todavía no hay tenant que fijar;
  *   - el panel de plataforma / los scripts de operación (platform_admin, Fase 5);
- *   - el dispatcher de crons, para enumerar tenants elegibles.
+ *   - el dispatcher de crons, para enumerar tenants elegibles;
+ *   - chequeos puntuales que por definición cruzan tenants (p. ej. "¿esta cuenta
+ *     de X ya está conectada a otra org?" en el callback de X).
  *
- * Nunca en un route handler que atienda a un usuario final.
+ * Nunca para servir el banco de un usuario final, y nunca con SQL armado a partir
+ * de input del usuario: todo lo que corre aquí adentro ve todos los bancos.
+ *
+ * La primera llamada de cada proceso comprueba que la conexión sea realmente
+ * `t4f_platform`: si PLATFORM_DATABASE_URL apuntara a t4f_app no vería nada (y
+ * fallaría en silencio, p. ej. el dispatcher sin tenants); si apuntara al dueño
+ * (`neondb_owner`, BYPASSRLS) funcionaría con más privilegios de los necesarios.
+ * Los dos casos son un error de configuración y se rechazan.
  */
 export async function withPlatformBypass<T>(
   fn: (tx: TenantTx) => Promise<T>,
   opts: WithOwnerOptions = {},
 ): Promise<T> {
-  return prisma.$transaction(
+  return platformPrisma().$transaction(
     async (tx) => {
-      await tx.$executeRaw`SELECT set_config('app.bypass_rls', 'on', true)`;
+      if (!globalForPlatform.platformRoleChecked) {
+        const rows = await tx.$queryRaw<Array<{ role: string }>>`SELECT current_user::text AS role`;
+        const role = rows[0]?.role;
+        if (role !== PLATFORM_ROLE) {
+          throw new Error(
+            `withPlatformBypass: PLATFORM_DATABASE_URL se conecta como "${role}", no como "${PLATFORM_ROLE}"`,
+          );
+        }
+        globalForPlatform.platformRoleChecked = true;
+      }
       return fn(tx);
     },
     {

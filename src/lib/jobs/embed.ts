@@ -29,7 +29,7 @@ import {
   embeddingSourceText,
   toVectorLiteral,
 } from "@/lib/embeddings";
-import { recordUsage } from "@/lib/quota";
+import { recordProviderCall } from "@/lib/telemetry";
 import { withOwner } from "@/lib/tenant-db";
 
 /** Tope de items a embeber por corrida. Con lotes de 64 son ~4 llamadas: corto,
@@ -107,13 +107,12 @@ async function scanCandidates(ownerId: string, model: string): Promise<ScanResul
   return { pending, scanned, published, exhausted };
 }
 
-/** Escribe un lote ya embebido y anota el consumo. Una transacción corta por
+/** Escribe un lote ya embebido (el consumo se registra aparte, en recordEmbedCall). Una transacción corta por
  *  lote: si la corrida se corta después, lo escrito queda. */
 async function persistBatch(
   ownerId: string,
   batch: Candidate[],
   vectors: number[][],
-  totalTokens: number,
 ): Promise<void> {
   await withOwner(ownerId, async (tx) => {
     for (let i = 0; i < batch.length; i += 1) {
@@ -121,11 +120,34 @@ async function persistBatch(
         UPDATE liked_items
         SET embedding = ${toVectorLiteral(vectors[i])}::vector,
             embedding_hash = ${batch[i].hash},
-            embedded_at = now()
+            responseat = now()
         WHERE id = ${batch[i].id}
           AND owner_id = ${ownerId}`;
     }
-    await recordUsage(tx, ownerId, "openai_embed", batch.length, totalTokens);
+  });
+}
+
+/** Telemetría de un lote de embeddings: su propia transacción corta, fuera de la llamada a OpenAI. */
+async function recordEmbedCall(
+  ownerId: string,
+  model: string,
+  jobRunId: string,
+  batchSize: number,
+  totalTokens: number | null,
+  startedAt: number,
+  status: "ok" | "error",
+): Promise<void> {
+  await recordProviderCall({
+    ownerId,
+    provider: "openai",
+    model,
+    operation: "embed",
+    jobRunId,
+    tokensIn: totalTokens,
+    tokensOut: totalTokens === null ? null : 0,
+    latencyMs: Date.now() - startedAt,
+    status,
+    units: batchSize,
   });
 }
 
@@ -167,9 +189,19 @@ export const runEmbed: JobFn = async (ctx): Promise<JobResult> => {
       break;
     }
     const batch = pending.slice(i, i + EMBED_BATCH_SIZE);
+    const callStartedAt = Date.now();
     try {
-      const { vectors, totalTokens } = await embedBatch(batch.map((c) => c.text));
-      await persistBatch(ownerId, batch, vectors, totalTokens);
+      let response: Awaited<ReturnType<typeof embedBatch>>;
+      try {
+        response = await embedBatch(batch.map((c) => c.text));
+      } catch (callError) {
+        // Intento fallido: también cuesta tiempo (y a veces tokens), se registra.
+        await recordEmbedCall(ownerId, model, ctx.runId, batch.length, null, callStartedAt, "error");
+        throw callError;
+      }
+      const { vectors, totalTokens } = response;
+      await recordEmbedCall(ownerId, model, ctx.runId, batch.length, totalTokens, callStartedAt, "ok");
+      await persistBatch(ownerId, batch, vectors);
       embedded += batch.length;
       tokens += totalTokens;
     } catch (error) {

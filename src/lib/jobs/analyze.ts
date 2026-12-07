@@ -13,7 +13,7 @@ import {
 } from "@/lib/analyze";
 import { getAnalysisSystemPrompts } from "@/lib/analysis-prompts";
 import { budgetExceeded, type JobFn } from "@/lib/jobs/types";
-import { recordUsage, reserveQuota } from "@/lib/quota";
+import { reserveQuota } from "@/lib/quota";
 import { withOwner } from "@/lib/tenant-db";
 
 /**
@@ -114,6 +114,7 @@ export const runAnalyze: JobFn = async (ctx) => {
     }
 
     attempted += 1;
+    const tel = { ownerId: ctx.ownerId, signalId: item.id, jobRunId: ctx.runId };
     const source: AnalysisInput = {
       tweetText: item.tweetText,
       contentTitle: item.contentTitle,
@@ -127,8 +128,7 @@ export const runAnalyze: JobFn = async (ctx) => {
       let tldr = item.tldr;
 
       if (tldr === null && item.tldrSource !== "manual") {
-        tldr = await generateTldr(source, prompts.tldr);
-        await recordOllamaCall(ctx.ownerId);
+        tldr = await generateTldr(source, prompts.tldr, tel);
         const written = await withOwner(ctx.ownerId, (tx) =>
           tx.likedItem.updateMany({
             where: { id: item.id, ownerId: ctx.ownerId, tldr: null, tldrSource: { not: "manual" } },
@@ -141,8 +141,7 @@ export const runAnalyze: JobFn = async (ctx) => {
       let impact = item.impact;
 
       if (impact === null && item.impactSource !== "manual") {
-        impact = await generateImpact(source, prompts.impact);
-        await recordOllamaCall(ctx.ownerId);
+        impact = await generateImpact(source, prompts.impact, tel);
         // El `AND impact IS NULL` cubre la carrera con una edicion manual hecha
         // mientras corria el job: gana lo que escribio el usuario.
         const written = await withOwner(ctx.ownerId, (tx) =>
@@ -158,8 +157,7 @@ export const runAnalyze: JobFn = async (ctx) => {
       let whyMatters = item.whyMatters;
 
       if (whyMatters === null && item.whyMattersSource !== "manual" && impact !== null) {
-        whyMatters = await generateWhyMatters(source, impact, prompts.whyMatters);
-        await recordOllamaCall(ctx.ownerId);
+        whyMatters = await generateWhyMatters(source, impact, prompts.whyMatters, tel);
         const written = await withOwner(ctx.ownerId, (tx) =>
           tx.likedItem.updateMany({
             where: {
@@ -214,7 +212,3 @@ export const runAnalyze: JobFn = async (ctx) => {
     },
   };
 };
-
-async function recordOllamaCall(ownerId: string): Promise<void> {
-  await withOwner(ownerId, (tx) => recordUsage(tx, ownerId, "ollama_call", 1));
-}

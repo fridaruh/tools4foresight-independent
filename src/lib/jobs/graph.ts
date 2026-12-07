@@ -286,7 +286,7 @@ export async function refreshGraph(ownerId: string, trigger: GraphTrigger): Prom
 
     let title: { name: string; summary: string };
     try {
-      title = await nameCluster(nodes);
+      title = await nameCluster(nodes, { ownerId });
       named += 1;
     } catch (error) {
       // Un bautizo que falla no tumba la corrida: el tema entra (o sigue) con
@@ -598,7 +598,7 @@ async function rebuildMacroClusters(
   const groupsByHorizon = new Map<string, Awaited<ReturnType<typeof groupClusters>>>();
   for (const [horizon, clusters] of clustersByHorizon) {
     if (clusters.length === 0) continue;
-    groupsByHorizon.set(horizon, await groupClusters(clusters, MAX_MACRO_PER_HORIZON));
+    groupsByHorizon.set(horizon, await groupClusters(clusters, MAX_MACRO_PER_HORIZON, { ownerId }));
   }
 
   return withOwner(ownerId, async (tx) => {
