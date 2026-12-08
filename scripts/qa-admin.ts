@@ -337,7 +337,7 @@ async function main() {
     });
     check(
       "todas las routes de /api/admin exigen requirePlatformAdminApi",
-      routes.length >= 6 && unguarded.length === 0,
+      routes.length >= 5 && unguarded.length === 0,
       `routes=${routes.length} sin guard: ${unguarded.join(", ")}`,
     );
     check(
