@@ -120,7 +120,7 @@ async function persistBatch(
         UPDATE signals
         SET embedding = ${toVectorLiteral(vectors[i])}::vector,
             embedding_hash = ${batch[i].hash},
-            responseat = now()
+            embedded_at = now()
         WHERE id = ${batch[i].id}
           AND owner_id = ${ownerId}`;
     }
