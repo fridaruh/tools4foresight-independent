@@ -2,19 +2,19 @@
   "crons": [
     {
       "path": "/api/jobs/fetch",
-      "schedule": "*/30 * * * *"
+      "schedule": "30 6 * * *"
     },
     {
       "path": "/api/jobs/categorize",
-      "schedule": "5,35 * * * *"
+      "schedule": "0 7 * * *"
     },
     {
       "path": "/api/jobs/analyze",
-      "schedule": "10,40 * * * *"
+      "schedule": "30 7 * * *"
     },
     {
       "path": "/api/jobs/tags",
-      "schedule": "15,45 * * * *"
+      "schedule": "45 7 * * *"
     },
     {
       "path": "/api/jobs/embed",
