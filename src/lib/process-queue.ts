@@ -1,6 +1,7 @@
 import { after } from "next/server";
 import { withOwner } from "@/lib/tenant-db";
 import { processSingleItem } from "@/lib/jobs/process-item";
+import { shouldChain, triggerChain } from "@/lib/queue-chain";
 
 /**
  * Cola de procesamiento inmediato de señales recién agregadas.
@@ -220,12 +221,19 @@ function hostOf(domain: string | null | undefined): string {
 export function scheduleProcessing(
   orgId: string,
   signalIds: string[],
-  opts: QueueOptions & { schedule?: (task: () => Promise<void>) => void; deps?: Partial<QueueDeps> } = {},
+  opts: QueueOptions & {
+    schedule?: (task: () => Promise<void>) => void;
+    deps?: Partial<QueueDeps>;
+    /** Profundidad de este eslabón (0 = la request de alta). Ver queue-chain.ts. */
+    chainDepth?: number;
+    /** Lanza el siguiente eslabón (`depth` = el del nuevo). Por defecto, HTTP a la ruta interna. */
+    chain?: (orgId: string, depth: number) => Promise<unknown>;
+  } = {},
 ): void {
   const ids = [...new Set(signalIds)];
   if (ids.length === 0) return;
 
-  const { schedule = after, deps, ...queueOptions } = opts;
+  const { schedule = after, deps, chainDepth = 0, chain = triggerChain, ...queueOptions } = opts;
   const startedAt = queueOptions.startedAt ?? Date.now();
   const leaseMs = queueOptions.leaseMs ?? QUEUE_DEFAULTS.leaseMs;
 
@@ -250,8 +258,18 @@ export function scheduleProcessing(
       );
       console.log(
         `[process-queue] org=${orgId} procesadas=${report.processed.length} saltadas=${report.skipped.length} ` +
-          `fallidas=${report.failed.length} pendientes=${report.leftPending.length}`,
+          `fallidas=${report.failed.length} pendientes=${report.leftPending.length} profundidad=${chainDepth}`,
       );
+      // Quedaron señales sin arrancar por presupuesto y hubo progreso: reencadenar
+      // (el plan Hobby no permite crons frecuentes). Dentro del mismo `after`, antes de terminar.
+      if (shouldChain(report, chainDepth)) {
+        await chain(orgId, chainDepth + 1);
+      } else if (report.leftPending.length > 0) {
+        console.log(
+          `[process-queue] org=${orgId} no se reencadena (procesadas=${report.processed.length}, profundidad=${chainDepth}); ` +
+            "lo pendiente lo recoge el cron diario",
+        );
+      }
     } catch (error) {
       console.error(`[process-queue] org=${orgId} falló:`, error);
     }

@@ -6,6 +6,9 @@ import { getSessionCookie } from "better-auth/cookies";
 // matcher porque Vercel los invoca sin cookie de sesion — se protegen aparte
 // con CRON_SECRET dentro de cada route (ver src/lib/cron-auth.ts).
 //
+// `/api/internal/*` (reencadenado de la cola, src/lib/queue-chain.ts) queda fuera por lo
+// mismo que los jobs: lo llama la propia app con `Bearer <CRON_SECRET>`, sin cookie.
+//
 // `/api/public/*` queda fuera por la misma razon y es importante entender por
 // que: su credencial es `Authorization: Bearer <api-key>`, no una cookie. Un
 // agente MCP nunca manda cookie, asi que si el proxy lo interceptara devolveria
@@ -48,6 +51,6 @@ export const config = {
     // cookie de sesión en todos los contextos, y sin esta exclusión el proxy las
     // redirigía a /login — el modal enseñaba el HTML del login como imagen rota.
     // No hay ruta de app bajo /onboarding, así que no abre nada más.
-    "/((?!api/jobs|api/auth|api/public|onboarding/|login|registro|terminos|privacidad|_next/static|_next/image|favicon.ico|icon.png|apple-icon.png|logo-aitns.png).*)",
+    "/((?!api/jobs|api/internal|api/auth|api/public|onboarding/|login|registro|terminos|privacidad|_next/static|_next/image|favicon.ico|icon.png|apple-icon.png|logo-aitns.png).*)",
   ],
 };

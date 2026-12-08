@@ -8,6 +8,7 @@ vi.mock("@/lib/tenant-db", () => ({ withOwner: withOwnerMock }));
 vi.mock("@/lib/jobs/process-item", () => ({ processSingleItem: vi.fn() }));
 vi.mock("next/server", () => ({ after: vi.fn() }));
 
+import { MAX_CHAIN_DEPTH } from "@/lib/queue-chain";
 import { pendingClaimableWhere, runQueue, scheduleProcessing, type QueueDeps } from "@/lib/process-queue";
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
@@ -180,6 +181,63 @@ describe("scheduleProcessing", () => {
     const tasks: Array<() => Promise<void>> = [];
     scheduleProcessing("org", ["x"], { schedule: (task) => tasks.push(task) });
     await expect(tasks[0]()).resolves.toBeUndefined();
+  });
+});
+
+describe("scheduleProcessing: reencadenado", () => {
+  /** 5 señales, concurrencia 1, presupuesto para ~2: el resto queda sin arrancar. */
+  async function run(over: { fail?: boolean; depth?: number; ids?: string[] } = {}) {
+    const ids = over.ids ?? ["a", "b", "c", "d", "e"];
+    withOwnerMock.mockImplementation(async (_org: string, fn: (tx: unknown) => unknown) =>
+      fn({ signal: { findMany: async () => ids.map((id) => ({ id, domain: `${id}.test` })) } }),
+    );
+    let clock = 0;
+    const chain = vi.fn(async () => {});
+    const tasks: Array<() => Promise<void>> = [];
+    scheduleProcessing("org", ids, {
+      schedule: (task) => tasks.push(task),
+      chain,
+      chainDepth: over.depth ?? 0,
+      concurrency: 1,
+      budgetMs: 100,
+      minStartMs: 40,
+      startedAt: 0,
+      deps: {
+        now: () => clock,
+        process: async () => {
+          clock += 30;
+          if (over.fail) throw new Error("boom");
+        },
+        claim: async () => true,
+        release: async () => {},
+      },
+    });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await tasks[0]();
+    return chain;
+  }
+
+  it("reencadena con depth+1 si quedaron pendientes y hubo progreso", async () => {
+    const chain = await run();
+    expect(chain).toHaveBeenCalledExactlyOnceWith("org", 1);
+  });
+
+  it("no reencadena si todo cupo en el presupuesto", async () => {
+    const chain = await run({ ids: ["a", "b"] });
+    expect(chain).not.toHaveBeenCalled();
+  });
+
+  it("no reencadena si no se procesó ninguna señal (todo falla)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const chain = await run({ fail: true });
+    expect(chain).not.toHaveBeenCalled();
+  });
+
+  it("no reencadena al llegar a la profundidad máxima", async () => {
+    const chain = await run({ depth: MAX_CHAIN_DEPTH });
+    expect(chain).not.toHaveBeenCalled();
+    const ok = await run({ depth: MAX_CHAIN_DEPTH - 1 });
+    expect(ok).toHaveBeenCalledWith("org", MAX_CHAIN_DEPTH);
   });
 });
 
