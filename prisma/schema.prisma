@@ -46,10 +46,16 @@ model User {
   // A qué organización(es) pertenece. Borrar la persona borra su membresía, NO el
   // banco: el banco es de la organización.
   memberships Membership[]
+  // Invitaciones que creó / que aceptó (solo atribución: SET NULL al borrarla).
+  createdInvitations  Invitation[] @relation("InvitationCreatedBy")
+  acceptedInvitations Invitation[] @relation("InvitationAcceptedBy")
   // Señales que esta persona agregó al banco de su organización. Solo atribución:
   // borrar la persona deja la señal con `added_by_user_id = NULL` (el banco es de
   // la organización, no de quien cargó el enlace).
   addedSignals Signal[] @relation("SignalAddedBy")
+  // Favoritos de la persona (por organización). Mueren con la persona; la señal
+  // sigue en el banco.
+  signalFavorites SignalFavorite[]
 
   @@map("users")
 }
@@ -79,7 +85,22 @@ model Organization {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  // Facturación (src/lib/billing/state.ts es la fuente de verdad de cómo se lee).
+  /// active | trialing | past_due | canceled (modo stripe, lo escribe el webhook)
+  /// | manual_active | manual_expired (modo manual, lo marca la platform admin).
+  billingStatus        String    @default("manual_active") @map("billing_status")
+  stripeCustomerId     String?   @unique @map("stripe_customer_id")
+  stripeSubscriptionId String?   @map("stripe_subscription_id")
+  /// Modo stripe: fin del periodo (o de la prueba) en curso.
+  currentPeriodEnd     DateTime? @map("current_period_end")
+  cancelAtPeriodEnd    Boolean   @default(false) @map("cancel_at_period_end")
+  /// Modo manual: "pagado hasta".
+  paidUntil            DateTime? @map("paid_until")
+  /// `created` del último evento de Stripe aplicado (descarta eventos fuera de orden).
+  billingEventAt       DateTime? @map("billing_event_at")
+
   memberships Membership[]
+  invitations Invitation[]
 
   // Tenant: todo lo de abajo muere con la organización (borrar org = borrar banco).
   quota                 UserQuota?
@@ -96,6 +117,7 @@ model Organization {
   graphSnapshotClusters GraphSnapshotCluster[]
   graphSnapshotMembers  GraphSnapshotMember[]
   promptSettings        PromptSetting[]
+  signalFavorites       SignalFavorite[]
 
   @@map("organizations")
 }
@@ -128,6 +150,50 @@ model Membership {
   @@unique([userId, orgId])
   @@index([orgId])
   @@map("memberships")
+}
+
+// Invitaciones a una organización (src/lib/invitations.ts). Dos tipos:
+//   email -> para UNA dirección; un solo uso; expira a los 7 días; el rol lo elige
+//            quien invita (member | org_admin). Aceptar exige sesión con ESE email.
+//   link  -> enlace reutilizable hasta `max_uses` (NULL = sin tope) o `expires_at`,
+//            revocable; quien lo use entra SIEMPRE como `member`.
+// Del token (32 bytes aleatorios) solo se guarda su SHA-256 (`token_hash`): el texto
+// plano viaja una vez, en el correo o en la respuesta que crea el enlace.
+//
+// SIN RLS A PROPÓSITO (como organizations/memberships/api_keys): aceptar una
+// invitación es el query que DESCUBRE a qué organización entra una persona que
+// todavía no tiene ninguna — no hay `app.owner_id` que fijar. Compensación: todo
+// acceso usa el `prisma` global y lleva `org_id` en el `where`, salvo la lectura
+// por `token_hash`, y ese hash ES la credencial.
+model Invitation {
+  id               String    @id @default(uuid())
+  orgId            String    @map("org_id")
+  /// email | link
+  kind             String
+  /// Solo kind=email (en minúsculas).
+  email            String?
+  /// member | org_admin (kind=link: siempre member).
+  role             String    @default("member")
+  tokenHash        String    @unique @map("token_hash")
+  /// kind=email: 1. kind=link: N o NULL (sin tope; manda `expires_at`).
+  maxUses          Int?      @map("max_uses")
+  uses             Int       @default(0)
+  expiresAt        DateTime  @map("expires_at")
+  revokedAt        DateTime? @map("revoked_at")
+  createdByUserId  String?   @map("created_by_user_id")
+  /// Solo kind=email: quién la aceptó.
+  acceptedByUserId String?   @map("accepted_by_user_id")
+  acceptedAt       DateTime? @map("accepted_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("InvitationCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  acceptedBy   User?        @relation("InvitationAcceptedBy", fields: [acceptedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([orgId, createdAt])
+  @@index([orgId, email])
+  @@map("invitations")
 }
 
 model Session {
@@ -327,6 +393,16 @@ model PlatformFlag {
   @@map("platform_flags")
 }
 
+// Eventos de Stripe ya procesados (idempotencia del webhook). Plataforma, SIN RLS:
+// el webhook corre sin sesión ni `app.owner_id` y el id del evento no es de nadie.
+model StripeEvent {
+  id          String   @id
+  type        String
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@map("stripe_events")
+}
+
 // Rate limit distribuido en Postgres (NO es tabla de tenant, no lleva RLS).
 // Se usa con INSERT ... ON CONFLICT para sincronizar entre instancias serverless.
 model RateLimit {
@@ -492,6 +568,7 @@ model Signal {
   customFields SignalCustomField[]
   linksAsA     SemanticLink[]      @relation("SemanticLinkA")
   linksAsB     SemanticLink[]      @relation("SemanticLinkB")
+  favorites    SignalFavorite[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -717,6 +794,33 @@ model SignalCustomField {
   @@unique([signalId, fieldKey])
   @@index([ownerId])
   @@map("signal_custom_fields")
+}
+
+// Favoritos POR PERSONA dentro del banco de su organización (/senales/favoritos).
+// Es tabla de tenant (owner_id = organización, RLS como las demás) y además lleva
+// la persona: TODO query lleva `ownerId` (= orgId) Y `userId` en el `where` — dos
+// personas de la misma organización no ven los favoritos de la otra. Ver
+// src/lib/favorites.ts y la migración `20261208040000_favorites`.
+//   - FK compuesta (owner_id, signal_id) -> signals(owner_id, id) ON DELETE CASCADE:
+//     no se puede marcar una señal de otra organización, y borrar la señal se
+//     lleva sus favoritos.
+//   - user_id -> users(id) ON DELETE CASCADE: borrar a la persona se lleva sus
+//     favoritos (la señal se queda, es de la organización).
+model SignalFavorite {
+  ownerId   String   @map("owner_id")
+  userId    String   @map("user_id")
+  signalId  String   @map("signal_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  owner  Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  signal Signal       @relation(fields: [ownerId, signalId], references: [ownerId, id], onDelete: Cascade)
+
+  @@id([ownerId, userId, signalId])
+  @@index([ownerId, userId, createdAt(sort: Desc)])
+  @@index([ownerId, signalId])
+  @@index([userId])
+  @@map("signal_favorites")
 }
 
 // Overrides de los system prompts del análisis, por tenant. Si no hay fila para

@@ -38,11 +38,12 @@ const items = await tx.signal.findMany({
 - category, semanticLink, semanticCluster, macroCluster
 - graphSnapshot, graphSnapshotCluster, graphSnapshotMember
 - promptSetting, jobRun, userQuota, usageEvent (`owner_id`)
+- signalFavorite (`owner_id` + `user_id`: favoritos por persona; todo query lleva también el `userId`, ver `src/lib/favorites.ts`)
 
 Ver `src/lib/tenant-db.ts` → `TENANT_MODEL_FIELD`.
 
 **Tablas SIN RLS, y por qué:** `users`, `sessions`, `accounts`, `verifications`,
-`api_keys`, `organizations`, `memberships`, `rate_limits`, `platform_flags`.
+`api_keys`, `organizations`, `memberships`, `invitations`, `rate_limits`, `platform_flags`, `stripe_events`.
 
 `api_keys` es la excepción que hay que entender antes de tocarla: `resolveApiKey()`
 (`src/lib/api-keys.ts`) es **el query que descubre quién es el tenant** cuando la
@@ -90,7 +91,25 @@ la única lectura amplia de `organizations` es el listado del panel de plataform
 (`platform_admin`). Si una persona tiene 0 o más de 1 membresía, la resolución NO
 elige: los guards responden 403 `no_organization` / 409 `multiple_organizations`.
 Las organizaciones las crea solo la platform admin con `createOrganization()`; un
-registro nuevo no tiene banco.
+registro nuevo no tiene banco: entra a una organización aceptando una invitación.
+
+`invitations` (`src/lib/invitations.ts`) sigue el mismo argumento: aceptar una
+invitación es el query que descubre a qué organización entra una persona que
+todavía no tiene ninguna, así que no hay `app.owner_id` que fijar. Compensación:
+todo acceso usa el `prisma` global y lleva `orgId` en el `where`; la única lectura
+sin `orgId` es por `tokenHash` (SHA-256 del token de 32 bytes), y ese hash ES la
+credencial. Invitan: `org_admin` a su org y `platform_admin` a cualquiera
+(`assertCanManageInvitations`). Por enlace siempre se entra como `member`; por
+correo, solo con sesión de ESE email. Aceptar bloquea la fila de la persona
+(`FOR UPDATE`) para sostener "una org por persona".
+
+`stripe_events` (idempotencia del webhook de Stripe, `src/lib/billing/service.ts`) es
+de plataforma y no lleva RLS por el mismo argumento circular: el webhook corre sin
+sesión ni `app.owner_id` y el id de evento no pertenece a ningún tenant. La
+facturación de una org vive en columnas de `organizations` (`billing_status`,
+`stripe_customer_id`, …); su acceso usa el `prisma` global con el `id` de la org (o el
+`stripe_customer_id`, único) en el `where`. Hoy el estado solo se muestra, no bloquea:
+el gate futuro es `orgBillingState(org).allowsAccess` (`src/lib/billing/state.ts`).
 
 ## 2. No mantener transacciones abiertas durante llamadas LLM/HTTP
 
@@ -191,6 +210,7 @@ Debe estar 100% verde antes de mergear.
 - `qa:dispatch` — dispatcher
 - `qa:ui` — UI smoke
 - `qa:cats` — categorías
+- `qa:invitations` — invitaciones (correo/enlace, una org por persona, quién invita)
 
 ## 6. Next.js 16: leer `node_modules/next/dist/docs` antes de usar APIs
 

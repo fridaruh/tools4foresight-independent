@@ -18,8 +18,14 @@ function errorLabel(status: number, message: string | undefined, mode: "login" |
   return message ?? "Algo falló, intenta de nuevo.";
 }
 
-export function PasswordLoginForm({ redirectTo }: { redirectTo: string }) {
-  const [email, setEmail] = useState("");
+export function PasswordLoginForm({
+  redirectTo,
+  defaultEmail = "",
+}: {
+  redirectTo: string;
+  defaultEmail?: string;
+}) {
+  const [email, setEmail] = useState(defaultEmail);
   const [password, setPassword] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,9 +89,15 @@ export function PasswordLoginForm({ redirectTo }: { redirectTo: string }) {
   );
 }
 
-export function RegisterForm({ redirectTo }: { redirectTo: string }) {
+export function RegisterForm({
+  redirectTo,
+  defaultEmail = "",
+}: {
+  redirectTo: string;
+  defaultEmail?: string;
+}) {
   const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(defaultEmail);
   const [password, setPassword] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);

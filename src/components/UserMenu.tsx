@@ -93,6 +93,21 @@ export function UserMenu({
           >
             Mi perfil
           </Link>
+          {orgRole === "org_admin" &&
+            [
+              { href: "/equipo", label: "Equipo" },
+              { href: "/suscripcion", label: "Suscripción" },
+            ].map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                role="menuitem"
+                onClick={() => setOpen(false)}
+                className="label-mono block px-3 py-2.5 text-xs text-ink-subtle transition-colors duration-150 hover:bg-surface-1 hover:text-ink"
+              >
+                {item.label}
+              </Link>
+            ))}
           <button
             type="button"
             role="menuitem"

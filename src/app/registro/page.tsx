@@ -2,24 +2,29 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { RegisterForm } from "@/components/PasswordAuthForms";
 import { getEffectiveRole } from "@/lib/require-user";
+import { prefillEmail, safeInternalPath } from "@/lib/safe-redirect";
 
 export const metadata = { robots: { index: false, follow: false } };
 
-// Registro con email + contraseña: la alternativa al magic link para quien
-// prefiere una contraseña de siempre. El signup crea el tenant (seedTenant) y
-// entra directo a su cockpit — no hay plan que elegir (ver src/lib/auth.ts).
+// Registro con email + contraseña. Crea solo a la PERSONA: el banco es de una
+// organización, y se entra a una por invitación (o porque la plataforma la crea).
+// Si viene de una invitación, `from` la trae de vuelta a /invitacion/<token>.
 export default async function RegistroPage({
   searchParams,
 }: {
-  searchParams: Promise<{ from?: string }>;
+  searchParams: Promise<{ from?: string; email?: string }>;
 }) {
-  const { from } = await searchParams;
-  // "/" es el cockpit de catalogo de cada usuario (PLAN 4.1).
-  const redirectTo = from && from.startsWith("/") ? from : "/";
-  const loginHref = from && from.startsWith("/") ? `/login?from=${encodeURIComponent(from)}` : "/login";
+  const { from, email } = await searchParams;
+  const redirectTo = safeInternalPath(from);
+  const defaultEmail = prefillEmail(email);
+  const carry = new URLSearchParams();
+  if (redirectTo !== "/") carry.set("from", redirectTo);
+  if (defaultEmail) carry.set("email", defaultEmail);
+  const loginHref = carry.toString() ? `/login?${carry.toString()}` : "/login";
+  const fromInvitation = redirectTo.startsWith("/invitacion/");
 
   const role = await getEffectiveRole();
-  if (role !== null) redirect("/");
+  if (role !== null) redirect(redirectTo);
 
   return (
     <div
@@ -29,11 +34,13 @@ export default async function RegistroPage({
       <header>
         <h1 className="section-title text-ink">Crear cuenta</h1>
         <p className="text-sm text-ink-subtle">
-          Tu nombre, email y una contraseña. Entras directo a tu banco de señales.
+          {fromInvitation
+            ? "Tu nombre, email y una contraseña. Después aceptas la invitación."
+            : "Tu nombre, email y una contraseña."}
         </p>
       </header>
 
-      <RegisterForm redirectTo={redirectTo} />
+      <RegisterForm redirectTo={redirectTo} defaultEmail={defaultEmail} />
 
       <p className="text-sm text-ink-subtle">
         ¿Ya tienes cuenta?{" "}

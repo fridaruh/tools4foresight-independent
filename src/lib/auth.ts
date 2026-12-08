@@ -2,18 +2,13 @@ import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { nextCookies } from "better-auth/next-js";
 import { magicLink } from "better-auth/plugins/magic-link";
-import { Resend } from "resend";
 import { prisma } from "@/lib/prisma";
-import { magicLinkEmail } from "@/lib/magic-link-email";
-import { emailFrom } from "@/lib/email-from";
+import { magicLinkEmail, resetPasswordEmail } from "@/lib/email/templates";
+import { sendEmail } from "@/lib/email/send";
 
-// Instanciar Resend solo al mandar el email, no al cargar el modulo: este archivo
-// se importa desde paginas y route handlers que se evaluan en build time (next
-// build recolecta datos de cada ruta), y el constructor de Resend revienta si
-// RESEND_API_KEY todavia no esta configurado.
-function getResend(): Resend {
-  return new Resend(process.env.RESEND_API_KEY);
-}
+// Los correos salen por src/lib/email/send.ts: instancia Resend solo al mandar
+// (este archivo se evalúa en build time) y, sin RESEND_API_KEY, loguea en vez de
+// mandar. Correo transaccional SOLO: magic link, recuperación e invitaciones.
 
 // Signup abierto: verificar el magic link (o registrarse con contraseña) de un
 // email desconocido crea la cuenta con role "user". Desde la Fase 1 de
@@ -27,6 +22,8 @@ function getResend(): Resend {
 // Organizaciones: tablas Prisma propias, NO el plugin `organization` de
 // better-auth — la justificación está en la cabecera de src/lib/organizations.ts.
 const MAGIC_LINK_EXPIRY_MINUTES = 10;
+/** "¿Olvidaste tu contraseña?" (/recuperar -> correo -> /restablecer): una hora. */
+const RESET_PASSWORD_EXPIRY_MINUTES = 60;
 
 export const auth = betterAuth({
   database: prismaAdapter(prisma, { provider: "postgresql" }),
@@ -38,6 +35,25 @@ export const auth = betterAuth({
   emailAndPassword: {
     enabled: true,
     minPasswordLength: 8,
+    // Recuperación: POST /api/auth/request-password-reset manda el correo (misma
+    // respuesta exista o no la cuenta) y el enlace pasa por
+    // /api/auth/reset-password/:token -> /restablecer?token=… Sirve también para
+    // quien entró solo con magic link: si no hay credencial, better-auth la crea.
+    resetPasswordTokenExpiresIn: RESET_PASSWORD_EXPIRY_MINUTES * 60,
+    // Cambiar la contraseña por correo cierra TODAS las sesiones: si alguien más
+    // tenía una (o había creado la cuenta con este email sin verificarlo), queda fuera.
+    revokeSessionsOnPasswordReset: true,
+    async sendResetPassword({ user, url }) {
+      const { subject, html, text } = resetPasswordEmail({
+        url,
+        expiresInMinutes: RESET_PASSWORD_EXPIRY_MINUTES,
+      });
+      await sendEmail({ to: user.email, subject, html, text });
+    },
+    // Abrir el enlace del correo prueba que el inbox es suyo.
+    async onPasswordReset({ user }) {
+      await prisma.user.update({ where: { id: user.id }, data: { emailVerified: true } });
+    },
   },
   user: {
     // El cambio de email de /perfil NO usa el endpoint changeEmail de
@@ -69,13 +85,7 @@ export const auth = betterAuth({
           isNewAccount: existing === null,
           expiresInMinutes: MAGIC_LINK_EXPIRY_MINUTES,
         });
-        await getResend().emails.send({
-          from: emailFrom(),
-          to: email,
-          subject,
-          html,
-          text,
-        });
+        await sendEmail({ to: email, subject, html, text });
       },
     }),
     nextCookies(),

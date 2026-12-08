@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-export function LogoutButton() {
+export function LogoutButton({ redirectTo = "/login" }: { redirectTo?: string } = {}) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
 
@@ -12,7 +12,7 @@ export function LogoutButton() {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } finally {
-      router.push("/login");
+      router.push(redirectTo);
       router.refresh();
     }
   }

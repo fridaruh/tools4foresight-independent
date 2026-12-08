@@ -1,0 +1,47 @@
+---
+title: "Conecta tu banco"
+description: "Lee el banco de señales de tu organización desde un agente (MCP) o desde tu propio código (API)."
+sidebarTitle: "Visión general"
+---
+
+El banco de señales de tu organización se puede leer desde fuera de la app de dos maneras. Las dos son de **solo lectura**: no hay forma de crear, editar, publicar ni borrar nada por aquí.
+
+<CardGroup cols={2}>
+  <Card title="Servidor MCP" href="/mcp">
+    Para conversar con tu banco desde Claude Desktop, Claude Code, Cursor u otro cliente MCP.
+  </Card>
+  <Card title="API pública" href="/api/introduccion">
+    Para integrarlo en tu código, un notebook o una automatización: JSON sobre HTTP.
+  </Card>
+</CardGroup>
+
+## Cómo funciona
+
+Cada persona tiene su propia **API key**. La clave es tu identidad: al recibirla, el servidor sabe quién eres, a qué organización perteneces y qué rol tienes, y solo entonces lee el banco **de tu organización**. No hay forma de pedir el banco de otra.
+
+<Steps>
+  <Step title="Crea una clave">
+    En tu perfil, sección «Claves de API». Aparece una sola vez. Mira [cómo crearla](/claves).
+  </Step>
+  <Step title="Pégala en tu cliente">
+    En la configuración del MCP de tu cliente, o en la cabecera `Authorization` de tus peticiones a la API.
+  </Step>
+  <Step title="Pregunta">
+    «¿Qué temas están creciendo en mi banco?», «¿qué señales nuevas entraron esta semana?»…
+  </Step>
+</Steps>
+
+## Qué vas a ver
+
+Tu rol decide **qué señales** te llegan: un `org_admin` ve todo el banco de su organización (también lo que sigue en la bandeja sin publicar) y un `member` solo ve las señales **publicadas**. Está explicado en [Qué ve cada rol](/visibilidad).
+
+## Dos direcciones
+
+| Qué | Dirección |
+|---|---|
+| API pública (base) | `https://individual.tools4foresight.com/api/public/v1` |
+| Servidor MCP | `https://mcp.individual.tools4foresight.com/api/mcp` |
+
+<Note>
+Son dos servicios distintos pero la misma clave sirve para los dos. Las claves de otras instalaciones de tools4foresight no son intercambiables con estas.
+</Note>

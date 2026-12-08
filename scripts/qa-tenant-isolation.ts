@@ -9,7 +9,7 @@
  * script monta, con fixtures de prefijo `qa-tenant-…`:
  *
  *   - org A: su admin + una segunda persona `member`, y una fila en CADA tabla de
- *     tenant (las 14 de TENANT_MODEL_FIELD).
+ *     tenant (las 15 de TENANT_MODEL_FIELD, incluida signal_favorites).
  *   - org B: su admin, y lo mismo.
  *   - org X: un banco completo que se borra a media corrida (cascade).
  *   - personas sueltas: una sin organización y una con dos membresías.
@@ -43,7 +43,7 @@
  *         nada ajeno; t4f_app no puede hacer SET ROLE a t4f_platform; ninguna
  *         política menciona bypass_rls y cada tabla de tenant tiene
  *         `platform_bypass TO t4f_platform`.
- *      c. withPlatformBypass corre como t4f_platform y ve los dos bancos en las 14
+ *      c. withPlatformBypass corre como t4f_platform y ve los dos bancos en las 15
  *         tablas.
  *      d. Cero señales con enlace PDF en toda la base.
  *   8. Fase 3 (migración `20261208020000_signals`): X salió por completo y
@@ -104,7 +104,13 @@ import { QaFixtures } from "./qa-helpers/orgs";
  *     traduce persona -> organización para toda request; su resultado ES el
  *     `app.owner_id`, así que no puede correr detrás de una política. Se compensa
  *     en la aplicación: todo acceso lleva `user_id`/`org_id`/`id` en el `where`.
+ *   - invitations: aceptar una invitación es el query que DESCUBRE a qué org entra
+ *     una persona que todavía no tiene ninguna (no hay `app.owner_id` que fijar).
+ *     Se compensa en la aplicación: todo acceso lleva `org_id` en el `where`, salvo
+ *     la lectura por `token_hash`, que ES la credencial (src/lib/invitations.ts).
  *   - rate_limits/platform_flags: son de la plataforma, no de nadie.
+ *   - stripe_events: idempotencia del webhook de Stripe; corre sin sesión ni
+ *     `app.owner_id` y el id de evento no es de ningún tenant.
  *   - _prisma_migrations: metadata de Prisma.
  */
 const NON_TENANT_TABLES = new Set([
@@ -115,8 +121,10 @@ const NON_TENANT_TABLES = new Set([
   "api_keys",
   "organizations",
   "memberships",
+  "invitations",
   "rate_limits",
   "platform_flags",
+  "stripe_events",
   "_prisma_migrations",
 ]);
 
@@ -145,6 +153,7 @@ const TENANT_TABLES: Record<TenantModel, { table: string; column: string }> = {
   jobRun: { table: "job_runs", column: "owner_id" },
   userQuota: { table: "user_quotas", column: "owner_id" },
   usageEvent: { table: "usage_events", column: "owner_id" },
+  signalFavorite: { table: "signal_favorites", column: "owner_id" },
 };
 
 const TENANT_ENTRIES = Object.entries(TENANT_TABLES) as Array<
@@ -211,7 +220,7 @@ function camelToSnake(field: string): string {
  * `withOwner(orgId)`: si alguna tabla rechazara su propio dueño (WITH CHECK mal
  * escrito), esto revienta aquí.
  */
-async function seedFullBank(orgId: string, label: string): Promise<string[]> {
+async function seedFullBank(orgId: string, label: string, userId: string): Promise<string[]> {
   return withOwner(orgId, async (tx) => {
     const mkItem = (n: number) =>
       tx.signal.create({
@@ -271,6 +280,9 @@ async function seedFullBank(orgId: string, label: string): Promise<string[]> {
     await tx.promptSetting.create({ data: { ownerId: orgId, key: `qa_${label}`, value: "qa" } });
     await tx.jobRun.create({ data: { ownerId: orgId, job: "fetch", status: "ok" } });
     await tx.usageEvent.create({ data: { ownerId: orgId, kind: "qa", units: 1 } });
+    // Favorito de una persona de la org (la admin: el QA borra después a la
+    // `member` y comprueba que el banco no cambia).
+    await tx.signalFavorite.create({ data: { ownerId: orgId, userId, signalId: item1.id } });
 
     // Un cron real que corra mientras tanto despacharía jobs a este banco de
     // prueba. Se apaga el pipeline del tenant.
@@ -405,7 +417,7 @@ async function checkRlsCoverage(): Promise<void> {
     `declaradas como excepción pero con política: ${declaradasQueSiTienen.join(", ")}`,
   );
 
-  for (const t of ["api_keys", "organizations", "memberships"]) {
+  for (const t of ["api_keys", "organizations", "memberships", "invitations"]) {
     check(
       `${t} existe y está en la excepción documentada (descubre al tenant)`,
       sinRls.includes(t),
@@ -640,7 +652,7 @@ async function checkCompositeFks(A: string, B: string, itemsA: string[], itemsB:
   );
   check("withOwner(A) no puede meter un snapshot member en un snapshot de B", memberRef.ok, memberRef.detail);
 
-  // Catálogo: las 8 FKs compuestas, con su acción; ninguna de las viejas de una columna.
+  // Catálogo: las 9 FKs compuestas, con su acción; ninguna de las viejas de una columna.
   const expected: Array<{ name: string; cols: string; ref: string; del: string; setcols: string | null }> = [
     { name: "signals_owner_id_cluster_id_fkey", cols: "owner_id,cluster_id", ref: "semantic_clusters", del: "n", setcols: "cluster_id" },
     { name: "semantic_links_owner_id_item_a_id_fkey", cols: "owner_id,item_a_id", ref: "signals", del: "c", setcols: null },
@@ -650,6 +662,7 @@ async function checkCompositeFks(A: string, B: string, itemsA: string[], itemsB:
     { name: "graph_snapshot_clusters_owner_id_cluster_id_fkey", cols: "owner_id,cluster_id", ref: "semantic_clusters", del: "c", setcols: null },
     { name: "graph_snapshot_members_owner_id_snapshot_id_fkey", cols: "owner_id,snapshot_id", ref: "graph_snapshots", del: "c", setcols: null },
     { name: "signal_custom_fields_owner_id_signal_id_fkey", cols: "owner_id,signal_id", ref: "signals", del: "c", setcols: null },
+    { name: "signal_favorites_owner_id_signal_id_fkey", cols: "owner_id,signal_id", ref: "signals", del: "c", setcols: null },
   ];
   const fks = await prisma.$queryRaw<
     Array<{ name: string; tbl: string; cols: string; ref: string; del: string; setcols: string | null }>
@@ -682,7 +695,7 @@ async function checkCompositeFks(A: string, B: string, itemsA: string[], itemsB:
     }
   }
   check(
-    "las 8 FKs internas del banco son compuestas por dueño, con su ON DELETE (SET NULL solo de la columna hija)",
+    "las 9 FKs internas del banco son compuestas por dueño, con su ON DELETE (SET NULL solo de la columna hija)",
     wrong.length === 0,
     wrong.join("; "),
   );
@@ -1027,8 +1040,8 @@ async function main() {
     const memberA = await fx.createUser("a-member");
     await fx.addMember(A, memberA, "member");
 
-    const itemsA = await seedFullBank(A, "a");
-    const itemsB = await seedFullBank(B, "b");
+    const itemsA = await seedFullBank(A, "a", orgA.adminUserId);
+    const itemsB = await seedFullBank(B, "b", orgB.adminUserId);
     check(
       `cada tenant pudo llenar sus ${TENANT_ENTRIES.length} tablas dentro de withOwner`,
       itemsA.length === 2 && itemsB.length === 2,
@@ -1238,7 +1251,7 @@ async function main() {
     // ── 6. Cascade ──────────────────────────────────────────────────────────
     section("Cascade");
     const orgX = await fx.createOrg("x");
-    await seedFullBank(orgX.orgId, "x");
+    await seedFullBank(orgX.orgId, "x", orgX.adminUserId);
     const xBefore = await bankCounts(orgX.orgId);
     const aBefore = await bankCounts(A);
     check(

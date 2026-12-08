@@ -19,12 +19,15 @@ export const GET = handlers.GET;
  *     sin freno es fuerza bruta.
  *   - `sign-up/email`: signup abierto — sin freno se pueden crear cuentas en
  *     masa (y cada una siembra un tenant).
- *   - `forget-password` / `reset-password`: mandan o consumen correo.
+ *   - `request-password-reset` (y su alias viejo `forget-password`): manda un
+ *     correo de recuperación a cualquier dirección — mismo argumento que el magic
+ *     link. `reset-password`: consume el token del correo.
  */
 const LIMITED_PATHS: Record<string, string> = {
   "/sign-in/magic-link": "magic",
   "/sign-in/email": "signin",
   "/sign-up/email": "signup",
+  "/request-password-reset": "forgot",
   "/forget-password": "forgot",
   "/reset-password": "reset",
 };

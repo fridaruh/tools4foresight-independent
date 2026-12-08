@@ -3,37 +3,45 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { SyncButton } from "@/components/SyncButton";
 import { LogoutButton } from "@/components/LogoutButton";
 import { UserMenu } from "@/components/UserMenu";
 import { GuideHelpButton } from "@/components/onboarding/guide-widget";
+import { FeedbackDock } from "@/components/FeedbackDock";
 
 // `section` empata con los bloques [data-section] de globals.css. El numero se
 // muestra junto a la etiqueta: la nav es el indice del documento.
 const ADMIN_ORG_SECTIONS = [
   { href: "/", label: "Catálogo", index: "01", section: "catalogo" },
   { href: "/enrich", label: "Análisis", index: "02", section: "enrich" },
-  // El grafo entra como 03 y recorre lo que sigue (decision de Frida, 2026-08-19).
-  { href: "/grafo", label: "Grafo", index: "03", section: "grafo" },
-  { href: "/horizontes", label: "Horizontes", index: "04", section: "horizontes" },
-  { href: "/categorias", label: "Categorías", index: "05", section: "categorias" },
-  { href: "/conexion", label: "Sistema", index: "06", section: "conexion" },
+  // /senales: el banco PUBLICADO tal como lo ven todas las personas de la org,
+  // con favoritos por persona. Para la admin es la vista de lectora.
+  { href: "/senales", label: "Señales", index: "03", section: "senales" },
+  // El grafo recorre lo que sigue (decision de Frida, 2026-08-19).
+  { href: "/grafo", label: "Grafo", index: "04", section: "grafo" },
+  { href: "/horizontes", label: "Horizontes", index: "05", section: "horizontes" },
+  { href: "/categorias", label: "Categorías", index: "06", section: "categorias" },
+  { href: "/conexion", label: "Sistema", index: "07", section: "conexion" },
 ];
 
 // `member` es lector: solo las vistas de lectura del banco publicado. Nada de
 // análisis (/enrich) ni Sistema (/conexion).
 const MEMBER_SECTIONS = [
   { href: "/", label: "Inicio", index: "01", section: "catalogo" },
-  { href: "/grafo", label: "Grafo", index: "02", section: "grafo" },
-  { href: "/horizontes", label: "Horizontes", index: "03", section: "horizontes" },
-  { href: "/categorias", label: "Categorías", index: "04", section: "categorias" },
-  { href: "/metodologia", label: "Metodología", index: "05", section: "metodologia" },
+  { href: "/senales", label: "Señales", index: "02", section: "senales" },
+  { href: "/grafo", label: "Grafo", index: "03", section: "grafo" },
+  { href: "/horizontes", label: "Horizontes", index: "04", section: "horizontes" },
+  { href: "/categorias", label: "Categorías", index: "05", section: "categorias" },
+  { href: "/metodologia", label: "Metodología", index: "06", section: "metodologia" },
 ];
 
 // Solo platform_admin (Frida): panel de operación de la plataforma (PLAN Fase 5).
 // No es una seccion de tenant, asi que va aparte de SECTIONS y se agrega al final
 // solo para ese rol.
-const ADMIN_SECTION = { href: "/admin", label: "Admin", index: "07", section: "admin" };
+const ADMIN_SECTION = { href: "/admin", label: "Admin", index: "08", section: "admin" };
+
+// Documentación de conexión (API/MCP): para cualquier persona con organización,
+// member incluido. Va como enlace discreto a la derecha, no como sección numerada.
+const DOCS_HREF = "/conexion/docs";
 
 export function TopNav({
   role,
@@ -106,11 +114,23 @@ export function TopNav({
 
         {role !== null ? (
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-4">
-            {orgRole === "org_admin" && <SyncButton />}
+            {orgRole !== null && (
+              <Link
+                href={DOCS_HREF}
+                aria-current={pathname.startsWith(DOCS_HREF) ? "page" : undefined}
+                className={`nav-label whitespace-nowrap transition-colors duration-150 ${
+                  pathname.startsWith(DOCS_HREF) ? "text-ink" : "text-ink-subtle hover:text-ink"
+                }`}
+              >
+                Docs
+              </Link>
+            )}
             {/* Reabre la guía de configuración. Se pinta solo si el onboarding
                 está montado (o sea, con sesión): ver src/components/onboarding. */}
             <GuideHelpButton />
             {user ? <UserMenu user={user} orgRole={orgRole} orgName={orgName} /> : <LogoutButton />}
+            {/* Feedback global para toda persona con sesión (pestaña fija abajo a la izquierda). */}
+            <FeedbackDock />
           </div>
         ) : pathname === "/login" ? null : (
           // Puerta de entrada para miembros desde la landing: sin esto el unico

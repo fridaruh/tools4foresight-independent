@@ -1,0 +1,34 @@
+---
+title: "Qué ve cada rol"
+description: "Un member solo ve señales publicadas; un org_admin ve todo el banco de la organización."
+sidebarTitle: "Qué ve cada rol"
+---
+
+La visibilidad la decide tu **rol dentro de la organización**, y vale igual para la API y para el MCP.
+
+| Rol | Qué señales recibe |
+|---|---|
+| `org_admin` | Todas las del banco: `published` y `pending` (la bandeja sin revisar). |
+| `member` | **Solo las `published`.** |
+
+## Qué significa para un `member`
+
+Una señal `pending` **no existe** para ti:
+
+- no sale en listas ni en búsquedas, y no cuenta en ningún total;
+- `GET /signals/{id}` de una señal pendiente responde `404 not_found`, el mismo `404` que un id inexistente o de otro banco;
+- no aparece como vecina de otra señal, como miembro de un tema ni como nodo del grafo;
+- `?publishStatus=pending` devuelve la lista vacía, no las pendientes.
+
+## Qué significa para un `org_admin`
+
+Ves todo, y `publishStatus` te llega como un dato más de curaduría:
+
+- `published`: ya la revisaste (o la publicó la IA) y entra al grafo, a los temas y a los horizontes;
+- `pending`: sigue en la bandeja de `/enrich`.
+
+Puedes filtrar con `?publishStatus=published|pending|any` (por defecto `any`).
+
+<Note>
+Los temas, horizontes y el grafo se construyen solo con señales publicadas. Una señal que vuelve a `pending` después de la última corrida del grafo puede conservar un tema hasta la siguiente corrida; aun así, un `member` no la ve.
+</Note>

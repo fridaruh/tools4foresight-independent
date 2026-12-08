@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { HORIZONS, HORIZON_LABELS, type HorizonKey } from "@/lib/horizons";
 import { formatDate } from "@/lib/format";
+import { HorizonTimeline } from "@/components/HorizonTimeline";
 
 export type HorizonteCluster = {
   id: string;
@@ -26,8 +27,10 @@ export type HorizonteCluster = {
   lastSignalAt: string | null;
   diedAt: string | null;
   revivedCount: number;
-  /** Vitalidad por snapshot (ultimos 90 dias), de mas viejo a mas nuevo. */
-  series: { at: string; vitality: number }[];
+  /** Estado por snapshot (ultimos 90 dias), de mas viejo a mas nuevo: vitalidad
+   *  para la chispa de la tabla, y horizonte + status para la serie temporal
+   *  (HorizonTimeline). `horizon` es null cuando el tema no tenia horizonte. */
+  series: { at: string; vitality: number; horizon: string | null; status: string }[];
 };
 
 export type HorizontesPayload = {
@@ -124,6 +127,15 @@ export function HorizontesBoard({ payload, canEdit }: { payload: HorizontesPaylo
       <section className="flex flex-col gap-3">
         <h2 className="section-heading text-ink">Temas vivos</h2>
         <ClusterTable clusters={alive} alive canEdit={canEdit} />
+      </section>
+
+      <section className="flex flex-col gap-3">
+        <h2 className="section-heading text-ink">Movimiento de los horizontes</h2>
+        <p className="text-xs text-ink-subtle">
+          Un tema no se queda quieto en un horizonte: sube, baja y a veces se vuelve fósil. Aquí está esa
+          historia — cada línea es un tema y cada punto, un día con corridas del grafo.
+        </p>
+        <HorizonTimeline clusters={payload.clusters} />
       </section>
 
       <section className="flex flex-col gap-3">

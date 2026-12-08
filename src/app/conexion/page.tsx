@@ -81,6 +81,22 @@ export default async function ConexionPage() {
         </Link>
       </header>
 
+      <section className="flex flex-col gap-2 border border-hairline bg-surface-1 p-4">
+        <h2 className="section-heading text-ink">Conecta tu banco a un agente</h2>
+        <p className="text-sm text-ink-subtle">
+          Lee el banco de tu organización desde Claude Desktop, Claude Code u otro cliente MCP, o
+          desde tu propio código con la API pública. Las claves se crean en tu perfil.
+        </p>
+        <div className="flex flex-wrap gap-3 text-sm">
+          <Link href="/conexion/docs" className="font-medium text-ink underline underline-offset-2 hover:text-brand-orange">
+            Ver la documentación →
+          </Link>
+          <Link href="/perfil" className="text-ink-subtle underline underline-offset-2 hover:text-ink">
+            Crear una API key
+          </Link>
+        </div>
+      </section>
+
       <section className="flex flex-col gap-3">
         <h2 className="section-heading text-ink">Cuotas del día</h2>
         {quota ? (

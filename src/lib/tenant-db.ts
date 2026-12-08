@@ -280,6 +280,9 @@ export const TENANT_MODEL_FIELD = {
   jobRun: "ownerId",
   userQuota: "ownerId",
   usageEvent: "ownerId",
+  // Favoritos POR PERSONA: además del dueño, todo query lleva `userId` (RLS aísla
+  // organizaciones, no personas). Ver src/lib/favorites.ts.
+  signalFavorite: "ownerId",
 } as const;
 
 export type TenantModel = keyof typeof TENANT_MODEL_FIELD;

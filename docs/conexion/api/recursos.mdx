@@ -1,0 +1,33 @@
+---
+title: "Temas, horizontes y grafo"
+description: "El resto de las rutas de la API pública."
+sidebarTitle: "Temas, horizontes y grafo"
+---
+
+Todas bajo `https://individual.tools4foresight.com/api/public/v1`, todas `GET`, todas con el mismo [formato de respuesta](/api/introduccion) y la misma [visibilidad por rol](/visibilidad).
+
+| Ruta | Qué devuelve |
+|---|---|
+| `/meta` | Tamaño y actualidad del banco, y los parámetros del método. Buen primer llamado. |
+| `/health` | Estado del servicio. |
+| `/signals`, `/signals/{id}`, `/signals/{id}/neighbors` | Ver [Señales](/api/senales). |
+| `/themes` | Temas (linajes de señales), con `status`, `horizon`, `macroTheme`, `q`, `minVitality`, `sort` (`vitality`, `size`, `velocity`, `lastSignal`), `limit` y `cursor`. |
+| `/themes/{id}` | Ficha de un tema con sus indicadores. |
+| `/themes/{id}/signals` | Señales de un tema (`sort=vitality` o `addedAt`, `limit`, `cursor`). |
+| `/themes/{id}/history` | Serie temporal del tema (`from`, `to`, `limit`). |
+| `/macro-themes` | Agrupación de temas por horizonte. |
+| `/horizons`, `/horizons/{key}` | Panorama de `H1`, `H2` y `H3` (`key` es uno de esos tres). |
+| `/categories`, `/pestel` | Taxonomía de la organización y las seis dimensiones PESTEL. |
+| `/graph` | Grafo semántico: nodos y aristas. Filtros `horizon`, `minVitality`, `minScore`, `limit`. **Ruta cara.** |
+| `/snapshots`, `/snapshots/{id}` | Fotos del grafo en el tiempo. `/snapshots/{id}` es **ruta cara**. |
+
+Un **tema** muerto es un fósil, no un borrado: se conserva y puede resucitar. Por eso `/themes` trae por defecto vivos y muertos (`status=any`); usa `status=alive` o `status=dead` para filtrar. El servidor MCP, en cambio, pide solo los vivos salvo que se lo indiques.
+
+```bash Los temas vivos más grandes
+curl -s "https://individual.tools4foresight.com/api/public/v1/themes?sort=size&limit=5" \
+  -H "Authorization: Bearer t4f_tu-clave"
+```
+
+<Tip>
+Los horizontes son `H1` (ya está pasando), `H2` (en transición) y `H3` (señal débil).
+</Tip>

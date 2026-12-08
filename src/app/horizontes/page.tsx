@@ -50,21 +50,33 @@ export default async function HorizontesPage() {
         take: 30,
         select: { id: true, takenAt: true, trigger: true, nodes: true, clustersAlive: true, clustersDead: true, orphans: true },
       }),
-      // Ultimos 30 puntos por tema para la chispa de vitalidad.
+      // Historia de los ultimos 90 dias por tema: chispa de vitalidad y serie
+      // temporal de horizonte (HorizonTimeline).
       tx.graphSnapshotCluster.findMany({
         where: { snapshot: { takenAt: { gte: since } } },
         orderBy: { snapshot: { takenAt: "asc" } },
-        select: { clusterId: true, vitality: true, snapshot: { select: { takenAt: true } } },
+        select: {
+          clusterId: true,
+          vitality: true,
+          horizon: true,
+          status: true,
+          snapshot: { select: { takenAt: true } },
+        },
       }),
       tx.signal.count({ where: { publishStatus: "published", embeddedAt: { not: null }, clusterId: null } }),
       tx.signal.count({ where: { publishStatus: "published", embeddedAt: null } }),
     ]);
   });
 
-  const series = new Map<string, { at: string; vitality: number }[]>();
+  const series = new Map<string, HorizonteCluster["series"]>();
   for (const row of history) {
     const list = series.get(row.clusterId) ?? [];
-    list.push({ at: row.snapshot.takenAt.toISOString(), vitality: row.vitality });
+    list.push({
+      at: row.snapshot.takenAt.toISOString(),
+      vitality: row.vitality,
+      horizon: row.horizon,
+      status: row.status,
+    });
     series.set(row.clusterId, list);
   }
 

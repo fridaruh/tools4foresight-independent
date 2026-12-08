@@ -1,0 +1,71 @@
+---
+title: "API pública: introducción"
+description: "Autenticación, formato de respuesta, paginación, errores y límites de /api/public/v1."
+sidebarTitle: "Introducción"
+---
+
+Base: `https://individual.tools4foresight.com/api/public/v1`. Todas las rutas son `GET`, devuelven JSON y exigen [una API key](/claves).
+
+```bash Primera petición
+curl -s https://individual.tools4foresight.com/api/public/v1/meta \
+  -H "Authorization: Bearer t4f_tu-clave"
+```
+
+## Formato de respuesta
+
+Todo éxito viene envuelto en `{ data, meta }`:
+
+```json 200
+{
+  "data": [ /* ... */ ],
+  "meta": {
+    "apiVersion": "v1",
+    "generatedAt": "2026-12-07T15:04:05.000Z",
+    "count": 25,
+    "total": 312,
+    "hasMore": true,
+    "nextCursor": "eyJhZGRlZEF0Ijoi..."
+  }
+}
+```
+
+Un detalle (`/signals/{id}`) es un objeto en `data` y lleva los mismos campos de `meta`.
+
+## Paginación
+
+Las listas se paginan por **cursor**, no por offset. Pasa `limit` (1 a 100; 25 por defecto) y, para la página siguiente, el `meta.nextCursor` tal cual lo recibiste en `cursor`. Cuando `hasMore` es `false`, `nextCursor` es `null`. No armes cursores a mano.
+
+## Errores
+
+```json 401
+{
+  "error": { "code": "invalid_api_key", "message": "La clave de API no es válida.", "param": null },
+  "meta": { "apiVersion": "v1", "generatedAt": "2026-12-07T15:04:05.000Z" }
+}
+```
+
+| Status | `code` | Cuándo |
+|---|---|---|
+| 400 | `invalid_parameter` | Un parámetro no valida; `error.param` dice cuál. No se ignoran en silencio. |
+| 401 | `unauthorized` | Falta la cabecera `Authorization: Bearer …`. |
+| 401 | `invalid_api_key` | La clave no existe o fue revocada. |
+| 404 | `not_found` | El id no existe, es de otra organización **o** es una señal que tu rol no ve. |
+| 429 | `rate_limited` | Superaste un límite. Respeta `Retry-After`. |
+| 500 | `internal_error` | Falla del servidor. |
+
+## Límites
+
+Por minuto, con ventana deslizante:
+
+| Alcance | Límite |
+|---|---|
+| Por persona | 120 peticiones |
+| Por organización (suma de todas sus claves) | 600 peticiones |
+| Rutas caras (`/graph`, `/snapshots/{id}`) | 10 por persona, 30 por organización |
+| Claves inválidas, por IP | 10 intentos |
+
+Un `429` trae `Retry-After` (segundos) y las cabeceras `X-RateLimit-*`.
+
+## Caché y CORS
+
+Las respuestas son `private` (`Cache-Control: private, max-age=…`) y varían por `Authorization`: nunca se comparten entre claves. El CORS está apagado salvo para orígenes autorizados por el operador, así que desde el navegador no se puede leer; úsala desde un servidor, un script o un cliente MCP.

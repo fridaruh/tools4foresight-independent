@@ -26,10 +26,14 @@
     "qa:public": "tsx scripts/qa-public-api.ts",
     "qa:telemetry": "tsx scripts/qa-telemetry.ts",
     "qa:content": "tsx scripts/qa-content-pipeline.ts",
-    "qa:curation": "tsx scripts/qa-curation.ts"
+    "qa:curation": "tsx scripts/qa-curation.ts",
+    "qa:invitations": "tsx scripts/qa-invitations.ts",
+    "qa:favorites": "tsx scripts/qa-favorites.ts",
+    "qa:billing": "tsx scripts/qa-billing.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",
+    "@mdx-js/mdx": "^3.1.1",
     "@mozilla/readability": "^0.6.0",
     "@prisma/adapter-pg": "^7.9.0",
     "@prisma/client": "^7.9.0",
@@ -42,7 +46,9 @@
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "react-force-graph-2d": "^1.29.1",
+    "remark-gfm": "^4.0.1",
     "resend": "^6.18.1",
+    "stripe": "^22.6.2",
     "unpdf": "^3.0.0"
   },
   "devDependencies": {

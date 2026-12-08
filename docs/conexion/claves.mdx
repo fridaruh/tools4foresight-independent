@@ -1,0 +1,42 @@
+---
+title: "Crear una API key"
+description: "Cada persona genera las suyas, sin pedírselas a nadie. Se muestran una sola vez."
+sidebarTitle: "Crear una API key"
+---
+
+Las claves son **por persona**, no por organización: la tuya abre el banco de tu organización con tu rol. Si dejas la organización, tu clave deja de abrir ese banco sin que nadie tenga que tocarla.
+
+<Steps>
+  <Step title="Abre tu perfil">
+    Entra a [tu perfil](/perfil) desde el círculo de tu cuenta en la barra de navegación. Funciona igual para `org_admin` y para `member`.
+  </Step>
+  <Step title="Baja a «Claves de API»">
+    Ahí aparece la lista de tus claves activas, con su prefijo y cuándo se usaron por última vez.
+  </Step>
+  <Step title="Ponle un nombre y crea">
+    Un nombre que te diga para qué es («mi laptop», «Claude Desktop»). Crea una por agente: así puedes revocar una sin afectar a las demás.
+  </Step>
+  <Step title="Cópiala ahora">
+    La clave empieza con `t4f_` y se muestra **una sola vez**. En la base de datos solo queda un hash: si la pierdes, revócala y crea otra.
+  </Step>
+</Steps>
+
+## Reglas
+
+- Máximo **10 claves activas** por persona. Las revocadas no cuentan.
+- Revocar es inmediato: la siguiente petición con esa clave responde `401`.
+- Trátala como una contraseña. Quien la tenga lee tu banco con tu rol. No la subas a un repositorio ni la pegues en un chat.
+
+<Warning>
+Una clave solo funciona si perteneces a **una** organización. Si tu cuenta todavía no tiene organización (o tiene más de una), la app te lo indica y la API no resuelve un banco.
+</Warning>
+
+## Cómo se manda
+
+Siempre en la cabecera `Authorization`:
+
+```http
+Authorization: Bearer t4f_tu-clave
+```
+
+Sin cabecera, la API responde `401 unauthorized`; con una clave que no existe o fue revocada, `401 invalid_api_key`.

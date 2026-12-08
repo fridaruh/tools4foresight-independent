@@ -1,0 +1,87 @@
+---
+title: "Servidor MCP"
+description: "Conversa con tu banco de señales desde Claude Desktop, Claude Code, Cursor u otro cliente MCP."
+sidebarTitle: "Servidor MCP"
+---
+
+El servidor MCP es de **solo lectura** y no guarda ninguna credencial: tu clave viaja en la cabecera de cada petición y resuelve a tu banco y a tu rol (ver [Qué ve cada rol](/visibilidad)). Necesitas antes [una API key](/claves).
+
+La dirección es:
+
+```text
+https://mcp.individual.tools4foresight.com/api/mcp
+```
+
+No hay paquete de `npx`: el modo soportado es este servidor remoto por HTTP.
+
+## Claude Code
+
+```bash Terminal
+claude mcp add --transport http tools4foresight \
+  https://mcp.individual.tools4foresight.com/api/mcp \
+  --header "Authorization: Bearer t4f_tu-clave"
+```
+
+Comprueba con `claude mcp list` que aparece conectado.
+
+## Claude Desktop
+
+Agrega el servidor en el archivo de configuración (Ajustes → Desarrollador → Editar configuración):
+
+```json claude_desktop_config.json
+{
+  "mcpServers": {
+    "tools4foresight": {
+      "type": "http",
+      "url": "https://mcp.individual.tools4foresight.com/api/mcp",
+      "headers": { "Authorization": "Bearer t4f_tu-clave" }
+    }
+  }
+}
+```
+
+Reinicia la app. Si tu versión de Claude Desktop no acepta servidores HTTP con cabeceras, usa un puente como `mcp-remote` o agrégalo desde Claude Code.
+
+## Cursor y otros clientes
+
+Cualquier cliente que hable MCP sobre HTTP (Streamable HTTP) sirve: apúntalo a la misma URL y manda `Authorization: Bearer t4f_tu-clave`. El bloque `mcpServers` de arriba funciona tal cual en Cursor (`.cursor/mcp.json`).
+
+## Qué puede hacer
+
+Son **18 herramientas**, siempre sobre tu propio banco:
+
+| Tema | Herramientas |
+|---|---|
+| Señales | `list_signals`, `search_signals`, `get_signal`, `get_signal_neighbors` |
+| Temas | `list_themes`, `get_theme`, `list_theme_signals`, `get_theme_history`, `list_macro_themes` |
+| Horizontes | `get_horizons_overview`, `get_horizon` |
+| Taxonomía | `list_categories`, `list_pestel_dimensions`, `get_corpus_overview` |
+| Grafo | `get_graph` |
+| Snapshots | `list_snapshots`, `get_snapshot` |
+| Método | `explain_foresight_term` |
+
+Además trae _resources_ (`foresight://overview`, `foresight://glossary`, `foresight://horizons`…) para adjuntar contexto a mano, y _prompts_ sugeridos (`radar_semanal`, `senales_debiles`, `analizar_horizonte`…).
+
+Si no sabes por dónde empezar, pídele que arranque con `get_corpus_overview`: te dice el tamaño y la actualidad de tu banco.
+
+## Qué fechas devuelve una señal
+
+Todas son exactas, no estimaciones:
+
+- `addedAt`: cuándo entró la señal al banco (es la que ordena y filtra);
+- `articlePublishedAt`: la fecha del artículo según su metadata, o `null` si el sitio no la publica;
+- `publishedAt`: cuándo se publicó la señal en el banco.
+
+## Problemas frecuentes
+
+<AccordionGroup>
+  <Accordion title="401 invalid_api_key">
+    La clave está mal copiada, fue revocada o es de otra instalación. Crea una nueva en tu perfil.
+  </Accordion>
+  <Accordion title="Veo menos señales que mi compañera">
+    Si eres `member`, solo ves las publicadas. Ver [Qué ve cada rol](/visibilidad).
+  </Accordion>
+  <Accordion title="429 rate_limited">
+    Superaste el límite de peticiones por minuto (ver [API pública](/api/introduccion#limites)). Espera `Retry-After` segundos.
+  </Accordion>
+</AccordionGroup>

@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { LogoutButton } from "@/components/LogoutButton";
+import { JoinWithInviteForm } from "@/components/InvitationAcceptForms";
 import { getSessionContext } from "@/lib/require-user";
 
 export const dynamic = "force-dynamic";
@@ -50,12 +51,19 @@ export default async function SinOrganizacionPage({
           <>
             <p className="text-sm text-ink">Tu cuenta aún no pertenece a ninguna organización.</p>
             <p className="text-sm text-ink-subtle">
-              La plataforma tiene que darte de alta en una organización antes de que puedas ver su
-              banco de señales. Cuando lo haga, vuelve a entrar con esta misma cuenta.
+              Para ver un banco de señales necesitas una invitación de su organización. Si te
+              mandaron un enlace, pégalo aquí; si te invitaron por correo, abre el enlace del
+              correo con esta misma cuenta ({ctx.identity.email}).
             </p>
           </>
         )}
       </div>
+
+      {!varias && (
+        <div className="flex flex-col gap-3">
+          <JoinWithInviteForm />
+        </div>
+      )}
 
       <div>
         <LogoutButton />

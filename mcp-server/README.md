@@ -109,9 +109,10 @@ aquí.
    como una precisión que el método no tiene. Se usa `strength`
    (fuerte/media/débil); el `score` crudo está disponible para el razonamiento del
    agente.
-4. **Ves el 100% de tu banco.** No hay filtro de "solo publicadas": tú eres quien
-   lo curó. `publishStatus` viaja como dato útil ("esto ya lo revisé"), nunca
-   como una puerta cerrada.
+4. **Ves el banco de tu organización según tu rol.** Un `member` solo ve señales
+   publicadas (una pendiente responde 404); un `org_admin` ve también las
+   pendientes de curaduría, y para él `publishStatus` viaja como dato de estado,
+   no como puerta cerrada.
 
 El glosario completo del método está en [`docs/DOMAIN.md`](docs/DOMAIN.md) y se
 puede consultar en vivo con `explain_foresight_term`.

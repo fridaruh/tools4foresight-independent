@@ -1,0 +1,110 @@
+---
+title: "Señales"
+description: "Lista paginada del banco, detalle de una señal y sus vecinas semánticas."
+sidebarTitle: "Señales"
+api: "GET /api/public/v1/signals"
+---
+
+Una **señal** es un enlace guardado en el banco como indicio de futuro. La lista respeta [tu rol](/visibilidad): un `member` solo recibe las publicadas.
+
+## Listar
+
+<ParamField query="limit" type="int" default="25">
+  De 1 a 100. Fuera de rango es un `400`, no se recorta.
+</ParamField>
+<ParamField query="cursor" type="string">
+  El `meta.nextCursor` de la página anterior, sin modificar.
+</ParamField>
+<ParamField query="sort" type="enum" default="addedAt">
+  `addedAt` (más reciente primero) o `vitality` (más viva primero; las que aún no tienen vitalidad van al final). Distingue mayúsculas: `addedat` es un `400`.
+</ParamField>
+<ParamField query="q" type="string">
+  Texto libre, sin distinguir mayúsculas, sobre título, url, dominio, notas, TL;DR y «por qué importa». Máximo 200 caracteres.
+</ParamField>
+<ParamField query="category" type="string">
+  Nombres exactos de categoría. Repetible o separados por coma (alias: `categories`).
+</ParamField>
+<ParamField query="pestel" type="string">
+  Dimensiones PESTEL separadas por coma: `political`, `economic`, `social`, `technological`, `environmental`, `legal`.
+</ParamField>
+<ParamField query="horizon" type="enum">
+  `H1`, `H2` o `H3`: el horizonte del tema al que pertenece la señal.
+</ParamField>
+<ParamField query="theme" type="string">
+  Id de un tema: solo sus señales.
+</ParamField>
+<ParamField query="from" type="date">
+  Desde esta fecha (`YYYY-MM-DD` o ISO) sobre `addedAt`. Con `to=YYYY-MM-DD` se incluye el día completo.
+</ParamField>
+<ParamField query="to" type="date">
+  Hasta esta fecha, inclusive.
+</ParamField>
+<ParamField query="publishStatus" type="enum" default="any">
+  `published`, `pending` o `any`. Solo tiene efecto para un `org_admin`; para un `member` `pending` da la lista vacía.
+</ParamField>
+<ParamField query="minVitality" type="number">
+  Vitalidad mínima (>= 0).
+</ParamField>
+<ParamField query="orphans" type="boolean">
+  `true` = solo señales sin tema. No se combina con `theme`, `macroTheme`, `horizon` ni `status`.
+</ParamField>
+
+```bash Las 10 más recientes de tecnología
+curl -s "https://individual.tools4foresight.com/api/public/v1/signals?limit=10&pestel=technological&sort=addedAt" \
+  -H "Authorization: Bearer t4f_tu-clave"
+```
+
+## Forma de una señal
+
+```json 200
+{
+  "data": [
+    {
+      "id": "9b2f7c1e-4a0d-4d57-8d8e-1c3f5a6b7c80",
+      "source": "single",
+      "title": "Cómo los agentes están cambiando el trabajo de oficina",
+      "url": "https://ejemplo.com/agentes-oficina",
+      "domain": "ejemplo.com",
+      "addedAt": "2026-12-03T18:22:10.000Z",
+      "articlePublishedAt": "2026-11-28T00:00:00.000Z",
+      "category": "Tecnología",
+      "pestel": ["technological", "social"],
+      "tags": ["agentes de IA", "trabajo", "automatización"],
+      "tldr": "Resumen corto generado por el pipeline.",
+      "vitality": 0.87,
+      "publishStatus": "published",
+      "theme": { "id": "c1d2…", "name": "Agentes en la oficina", "status": "alive", "horizon": "H2" }
+    }
+  ],
+  "meta": { "apiVersion": "v1", "count": 1, "total": 312, "hasMore": true, "nextCursor": "eyJ…" }
+}
+```
+
+| Campo | Qué es |
+|---|---|
+| `url` | Dirección canónica de la señal: su identidad dentro del banco. |
+| `domain` | Host de `url` sin `www.`. |
+| `title` | Título del artículo o, si no se pudo leer, la URL recortada. |
+| `source` | Cómo entró: `single` (un enlace), `list` (lista pegada) o `csv`. |
+| `addedAt` | Cuándo entró al banco. Exacta. |
+| `articlePublishedAt` | Fecha del artículo según su metadata, o `null`. |
+| `publishStatus` | `published` o `pending` (un `member` solo ve `published`). |
+| `theme` | Tema al que pertenece, o `null` si es huérfana. `horizon` puede ser `null`. |
+| `vitality` | Vitalidad actual, o `null` si aún no se calcula. |
+
+<Note>
+No hay campos de redes sociales ni de «likes»: el banco se alimenta de enlaces. Tampoco salen `ownerId`, el texto completo extraído ni los embeddings.
+</Note>
+
+## Detalle
+
+```bash GET /signals/{id}
+curl -s "https://individual.tools4foresight.com/api/public/v1/signals/9b2f7c1e-4a0d-4d57-8d8e-1c3f5a6b7c80" \
+  -H "Authorization: Bearer t4f_tu-clave"
+```
+
+Devuelve todo lo anterior más `description`, `imageUrl`, `notes` (la nota libre de quien la agregó), `category`/`categoryConfidence`/`categoryReasoning`, `whyMatters`, `impact`, `publishedAt` (cuándo se publicó en el banco), `vitalityAt` y `neighborCount`. Un id inexistente, de otra organización o de una señal que tu rol no ve responde `404 not_found`.
+
+## Vecinas semánticas
+
+`GET /signals/{id}/neighbors` devuelve las señales más parecidas, con una `strength` (`fuerte`, `media`, `debil`) y el `score` numérico. Parámetros: `limit` (1 a 50, 10 por defecto) y `minScore` (0 a 1). Para una persona, muestra la `strength`: el porcentaje exacto aparenta una precisión que el método no tiene.
