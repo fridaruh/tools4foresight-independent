@@ -48,6 +48,8 @@ export type SessionIdentity = {
   role: Exclude<Role, null>;
   email: string;
   name: string;
+  /** Si la persona probó que el inbox es suyo (magic link, verificación, recuperación). */
+  emailVerified: boolean;
 };
 
 /** Persona con sesión Y con su organización resuelta. Es lo que usan las rutas del banco. */
@@ -74,6 +76,7 @@ export async function getSessionIdentity(): Promise<SessionIdentity | null> {
     role: normalizeRole(session.user.role),
     email: session.user.email,
     name: session.user.name,
+    emailVerified: session.user.emailVerified === true,
   };
 }
 

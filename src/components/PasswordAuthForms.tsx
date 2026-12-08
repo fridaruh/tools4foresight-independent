@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { CheckYourInbox, ResendVerification } from "@/components/EmailVerification";
+import { verifyEmailCallback } from "@/lib/safe-redirect";
 
 /**
  * Login y registro con email + contraseña (better-auth emailAndPassword).
@@ -14,7 +16,7 @@ const INPUT_CLASS =
 
 function errorLabel(status: number, message: string | undefined, mode: "login" | "signup"): string {
   if (mode === "login" && status === 401) return "Email o contraseña incorrectos.";
-  if (mode === "signup" && status === 422) return "Ya existe una cuenta con ese email. Entra en su lugar.";
+  if (mode === "signup" && status === 422) return "No se pudo crear la cuenta con esos datos.";
   return message ?? "Algo falló, intenta de nuevo.";
 }
 
@@ -29,11 +31,13 @@ export function PasswordLoginForm({
   const [password, setPassword] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unverified, setUnverified] = useState(false);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setSending(true);
     setError(null);
+    setUnverified(false);
     try {
       const res = await fetch("/api/auth/sign-in/email", {
         method: "POST",
@@ -41,7 +45,12 @@ export function PasswordLoginForm({
         body: JSON.stringify({ email, password }),
       });
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as { message?: string } | null;
+        const body = (await res.json().catch(() => null)) as { message?: string; code?: string } | null;
+        if (res.status === 403 && body?.code === "EMAIL_NOT_VERIFIED") {
+          setUnverified(true);
+          setSending(false);
+          return;
+        }
         throw new Error(errorLabel(res.status, body?.message, "login"));
       }
       // La cookie de sesión ya quedó puesta; navegación dura para que el
@@ -85,6 +94,14 @@ export function PasswordLoginForm({
         {sending ? "Entrando…" : "Entrar"}
       </button>
       {error && <p className="text-xs text-danger">{error}</p>}
+      {unverified && (
+        <div className="flex flex-col gap-2">
+          <p className="text-xs text-danger">
+            Falta verificar tu correo. Abre el enlace que te mandamos al registrarte (vale 24 horas) o pide otro.
+          </p>
+          <ResendVerification email={email.trim()} from={redirectTo} />
+        </div>
+      )}
     </form>
   );
 }
@@ -101,6 +118,7 @@ export function RegisterForm({
   const [password, setPassword] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sentTo, setSentTo] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -110,19 +128,29 @@ export function RegisterForm({
       const res = await fetch("/api/auth/sign-up/email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim() || email.split("@")[0], email, password }),
+        body: JSON.stringify({
+          name: name.trim() || email.split("@")[0],
+          email,
+          password,
+          // Dónde cae el enlace del correo: /verificar-correo, que sigue a `redirectTo`
+          // (p. ej. de vuelta a /invitacion/<token>).
+          callbackURL: verifyEmailCallback(redirectTo),
+        }),
       });
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { message?: string } | null;
         throw new Error(errorLabel(res.status, body?.message, "signup"));
       }
-      // autoSignIn de better-auth ya dejó la sesión puesta.
-      window.location.assign(redirectTo);
+      // Con requireEmailVerification no hay sesión hasta abrir el enlace del correo.
+      setSentTo(email.trim());
+      setSending(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Algo falló, intenta de nuevo.");
       setSending(false);
     }
   }
+
+  if (sentTo) return <CheckYourInbox email={sentTo} from={redirectTo} />;
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-3">

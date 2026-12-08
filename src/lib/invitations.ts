@@ -302,7 +302,7 @@ export type AcceptedInvitation = { orgId: string; orgName: string; role: OrgRole
 /**
  * Acepta una invitación con la sesión de `userId`. Todo en UNA transacción corta:
  *   1. lee la invitación por hash y valida estado (revocada/expirada/usada/agotada);
- *   2. kind=email: el email de la cuenta tiene que ser el invitado;
+ *   2. el correo de la cuenta debe estar verificado; kind=email: el email de la cuenta tiene que ser el invitado;
  *   3. bloquea la fila de la persona (`SELECT … FOR UPDATE`) para que dos
  *      aceptaciones simultáneas no le den dos organizaciones;
  *   4. una org por persona: si ya tiene membresía -> error claro;
@@ -341,11 +341,21 @@ export async function acceptInvitation(input: { token: string; userId: string })
     if (status !== "pending") throw statusError(status);
 
     // Bloquea a la persona hasta el final de la transacción.
-    const users = await tx.$queryRaw<Array<{ id: string; email: string }>>`
-      SELECT id, email FROM users WHERE id = ${input.userId} FOR UPDATE
+    const users = await tx.$queryRaw<Array<{ id: string; email: string; email_verified: boolean }>>`
+      SELECT id, email, email_verified FROM users WHERE id = ${input.userId} FOR UPDATE
     `;
     const user = users[0];
     if (!user) throw new InvitationError("forbidden", "Necesitas iniciar sesión.");
+
+    // Aceptar da acceso a un banco: el correo de la cuenta tiene que ser de quien
+    // la usa. Una cuenta con contraseña sin verificar puede ser de quien tecleó un
+    // correo ajeno. Aplica a invitaciones por correo y por enlace.
+    if (!user.email_verified) {
+      throw new InvitationError(
+        "email_not_verified",
+        `Verifica tu correo (${user.email}) antes de aceptar: te mandamos un enlace al registrarte.`,
+      );
+    }
 
     if (inv.kind === "email" && (inv.email ?? "").toLowerCase() !== user.email.trim().toLowerCase()) {
       throw new InvitationError(

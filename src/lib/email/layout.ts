@@ -1,5 +1,5 @@
 // Esqueleto común de los correos transaccionales (invitación, magic link,
-// recuperación de contraseña), vestido de AI The New Sexy (DESIGN.md /
+// recuperación de contraseña, verificación de correo), vestido de AI The New Sexy (DESIGN.md /
 // DESIGN_TOKENS.md): Base White de fondo, card blanca con borde negro de 1px,
 // kicker mono naranja, botón negro, radio cero, sin sombras. Todo va en tablas con
 // estilos inline porque los clientes de correo (Gmail, Outlook) ignoran <style> y

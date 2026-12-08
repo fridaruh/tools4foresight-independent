@@ -22,6 +22,8 @@ export const GET = handlers.GET;
  *   - `request-password-reset` (y su alias viejo `forget-password`): manda un
  *     correo de recuperación a cualquier dirección — mismo argumento que el magic
  *     link. `reset-password`: consume el token del correo.
+ *   - `send-verification-email`: reenvío del correo de verificación del registro
+ *     con contraseña — manda un correo a cualquier dirección, mismo argumento.
  */
 const LIMITED_PATHS: Record<string, string> = {
   "/sign-in/magic-link": "magic",
@@ -30,6 +32,7 @@ const LIMITED_PATHS: Record<string, string> = {
   "/request-password-reset": "forgot",
   "/forget-password": "forgot",
   "/reset-password": "reset",
+  "/send-verification-email": "verify",
 };
 
 function limitedBucket(pathname: string): string | null {

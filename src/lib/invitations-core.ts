@@ -77,6 +77,7 @@ export type InvitationErrorCode =
   | "already_used"
   | "exhausted"
   | "wrong_email"
+  | "email_not_verified"
   | "already_member"
   | "already_in_other_organization"
   | "multiple_organizations"
@@ -96,6 +97,7 @@ const STATUS_BY_CODE: Record<InvitationErrorCode, number> = {
   already_used: 410,
   exhausted: 410,
   wrong_email: 403,
+  email_not_verified: 403,
   already_member: 409,
   already_in_other_organization: 409,
   multiple_organizations: 409,

@@ -3,12 +3,12 @@ import { prismaAdapter } from "better-auth/adapters/prisma";
 import { nextCookies } from "better-auth/next-js";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { prisma } from "@/lib/prisma";
-import { magicLinkEmail, resetPasswordEmail } from "@/lib/email/templates";
+import { magicLinkEmail, resetPasswordEmail, verifyEmailEmail } from "@/lib/email/templates";
 import { sendEmail } from "@/lib/email/send";
 
 // Los correos salen por src/lib/email/send.ts: instancia Resend solo al mandar
 // (este archivo se evalúa en build time) y, sin RESEND_API_KEY, loguea en vez de
-// mandar. Correo transaccional SOLO: magic link, recuperación e invitaciones.
+// mandar. Correo transaccional SOLO: magic link, recuperación, verificación de correo e invitaciones.
 
 // Signup abierto: verificar el magic link (o registrarse con contraseña) de un
 // email desconocido crea la cuenta con role "user". Desde la Fase 1 de
@@ -24,6 +24,8 @@ import { sendEmail } from "@/lib/email/send";
 const MAGIC_LINK_EXPIRY_MINUTES = 10;
 /** "¿Olvidaste tu contraseña?" (/recuperar -> correo -> /restablecer): una hora. */
 const RESET_PASSWORD_EXPIRY_MINUTES = 60;
+/** Verificación de correo del registro con contraseña: 24 horas. */
+const VERIFY_EMAIL_EXPIRY_HOURS = 24;
 
 export const auth = betterAuth({
   database: prismaAdapter(prisma, { provider: "postgresql" }),
@@ -35,6 +37,13 @@ export const auth = betterAuth({
   emailAndPassword: {
     enabled: true,
     minPasswordLength: 8,
+    // Sin correo verificado NO hay sesión por contraseña: sign-in/email responde 403
+    // EMAIL_NOT_VERIFIED y sign-up/email no abre sesión (y responde igual exista o
+    // no el email). Cierra el hueco de registrar con contraseña el correo de otra
+    // persona. Magic link y recuperación de contraseña ya prueban posesión del
+    // inbox y marcan `emailVerified` (ver abajo). Sin RESEND_API_KEY el correo no
+    // sale (se loguea): en local hay que marcar `email_verified = true` a mano.
+    requireEmailVerification: true,
     // Recuperación: POST /api/auth/request-password-reset manda el correo (misma
     // respuesta exista o no la cuenta) y el enlace pasa por
     // /api/auth/reset-password/:token -> /restablecer?token=… Sirve también para
@@ -53,6 +62,21 @@ export const auth = betterAuth({
     // Abrir el enlace del correo prueba que el inbox es suyo.
     async onPasswordReset({ user }) {
       await prisma.user.update({ where: { id: user.id }, data: { emailVerified: true } });
+    },
+  },
+  emailVerification: {
+    // El registro manda el correo solo; el reenvío es POST /api/auth/send-verification-email
+    // (con freno en [...all]/route.ts). El enlace pasa por /api/auth/verify-email, marca
+    // el correo y abre sesión (autoSignIn) antes de redirigir al callbackURL.
+    sendOnSignUp: true,
+    autoSignInAfterVerification: true,
+    expiresIn: VERIFY_EMAIL_EXPIRY_HOURS * 60 * 60,
+    async sendVerificationEmail({ user, url }) {
+      const { subject, html, text } = verifyEmailEmail({
+        url,
+        expiresInHours: VERIFY_EMAIL_EXPIRY_HOURS,
+      });
+      await sendEmail({ to: user.email, subject, html, text });
     },
   },
   user: {
@@ -78,8 +102,18 @@ export const auth = betterAuth({
         // HTTP del formulario sigue siendo identica exista o no la cuenta.
         const existing = await prisma.user.findUnique({
           where: { email },
-          select: { id: true },
+          select: { id: true, emailVerified: true },
         });
+        // Pre-secuestro: si alguien registró con contraseña un correo que NO es suyo
+        // (cuenta sin verificar) y la dueña real entra después por magic link, el
+        // enlace marcaría el correo como verificado dejando viva la contraseña del
+        // intruso. Una cuenta sin verificar no puede tener sesión por contraseña, así
+        // que descartar su credencial y sesiones no le quita nada a nadie; la persona
+        // legítima elige contraseña por /recuperar si la quiere.
+        if (existing && !existing.emailVerified) {
+          await prisma.account.deleteMany({ where: { userId: existing.id, providerId: "credential" } });
+          await prisma.session.deleteMany({ where: { userId: existing.id } });
+        }
         const { subject, html, text } = magicLinkEmail({
           url,
           isNewAccount: existing === null,

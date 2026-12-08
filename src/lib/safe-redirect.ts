@@ -12,3 +12,12 @@ export function safeInternalPath(from: unknown, fallback = "/"): string {
 export function prefillEmail(raw: unknown): string {
   return typeof raw === "string" && /^[^\s@]+@[^\s@]+$/.test(raw) && raw.length <= 254 ? raw : "";
 }
+
+/**
+ * `callbackURL` del correo de verificación: /verificar-correo, que redirige a `from`
+ * (validado) tras abrir el enlace, o explica el error si el enlace ya no sirve.
+ */
+export function verifyEmailCallback(from: unknown): string {
+  const target = safeInternalPath(from);
+  return target === "/" ? "/verificar-correo" : `/verificar-correo?from=${encodeURIComponent(target)}`;
+}

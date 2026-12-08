@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { invitationEmail, magicLinkEmail, resetPasswordEmail } from "@/lib/email/templates";
+import { invitationEmail, magicLinkEmail, resetPasswordEmail, verifyEmailEmail } from "@/lib/email/templates";
 import { cleanSubject, escapeHtml } from "@/lib/email/layout";
 
 const URL_WITH_QUERY = "https://app.test/api/auth/x?token=abc&callbackURL=%2F";
@@ -14,6 +14,16 @@ describe("plantillas de correo", () => {
     expect(newAcc.html).toContain("token=abc&amp;callbackURL");
     expect(newAcc.text).toContain(URL_WITH_QUERY);
     expect(newAcc.text).toContain("10 minutos");
+  });
+
+  it("verificación de correo: español, 24 horas, enlace escapado en HTML y en claro en texto", () => {
+    const mail = verifyEmailEmail({ url: URL_WITH_QUERY, expiresInHours: 24 });
+    expect(mail.subject).toBe("Confirma tu correo en tools4foresight");
+    expect(mail.html).toContain('lang="es"');
+    expect(mail.html).toContain("token=abc&amp;callbackURL");
+    expect(mail.html).toContain("Confirmar correo");
+    expect(mail.text).toContain(URL_WITH_QUERY);
+    expect(mail.text).toContain("24 horas");
   });
 
   it("recuperación de contraseña", () => {

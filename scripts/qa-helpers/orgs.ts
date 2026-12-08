@@ -46,7 +46,7 @@ export class QaFixtures {
   constructor(private readonly scope: string) {}
 
   /** Una persona sin organización (el estado de un registro nuevo). */
-  async createUser(label: string, opts: { role?: "user" | "platform_admin" } = {}): Promise<string> {
+  async createUser(label: string, opts: { role?: "user" | "platform_admin"; emailVerified?: boolean } = {}): Promise<string> {
     const id = randomUUID();
     // `users` no tiene RLS; el bypass no hace falta, pero mantiene el patrón de
     // "las escrituras de fixtures van por el canal de plataforma".
@@ -57,6 +57,8 @@ export class QaFixtures {
           name: `QA ${this.scope} ${label}`,
           email: `qa-${this.scope}-${label}-${id}@tools4foresight.test`,
           role: opts.role ?? "user",
+          // Aceptar invitaciones exige correo verificado: los fixtures lo están salvo que el caso diga lo contrario.
+          emailVerified: opts.emailVerified ?? true,
         },
       }),
     );

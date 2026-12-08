@@ -1,6 +1,6 @@
 /**
  * Salida única de los correos transaccionales (invitación, magic link,
- * recuperación de contraseña). Las alertas a la plataforma (src/lib/alerts.ts)
+ * recuperación de contraseña, verificación de correo). Las alertas a la plataforma (src/lib/alerts.ts)
  * tienen su propio camino con dedupe.
  *
  *   - Sin `RESEND_API_KEY`: NO se manda nada; se loguea (sin el enlace, que es una

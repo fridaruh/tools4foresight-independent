@@ -1,6 +1,6 @@
-// Plantillas de los TRES correos transaccionales de la app — y no hay más: nada
-// de mailing. Invitación a una organización, magic link y recuperación de
-// contraseña. Puras (sin imports de servidor): las prueban los tests de vitest.
+// Plantillas de los CUATRO correos transaccionales de la app — y no hay más: nada
+// de mailing. Invitación a una organización, magic link, recuperación de
+// contraseña y verificación de correo. Puras (sin imports de servidor): las prueban los tests de vitest.
 import { cleanSubject, renderEmail } from "@/lib/email/layout";
 
 export type RenderedEmail = { subject: string; html: string; text: string };
@@ -89,4 +89,24 @@ export function invitationEmail(input: InvitationEmailInput): RenderedEmail {
       "Recibes este correo porque alguien de esa organización escribió tu dirección. Si no esperabas la invitación, ignórala: nadie entra sin aceptarla.",
   });
   return { subject: cleanSubject(`Invitación a ${orgName} en tools4foresight`), html, text };
+}
+
+// --- Verificación de correo ------------------------------------------------------
+
+export type VerifyEmailInput = { url: string; expiresInHours: number };
+
+/** Registro con contraseña: probar que el inbox es de quien se registró. */
+export function verifyEmailEmail({ url, expiresInHours }: VerifyEmailInput): RenderedEmail {
+  const { html, text } = renderEmail({
+    kicker: "verificación / tools4foresight",
+    heading: "Confirma tu correo",
+    paragraphs: [
+      "Creaste una cuenta en tools4foresight con esta dirección. Confirma que el correo es tuyo con el botón y entras directo; hasta entonces no podrás iniciar sesión con tu contraseña.",
+    ],
+    cta: { label: "Confirmar correo", url },
+    note: `el enlace expira en ${expiresInHours} horas`,
+    footer:
+      "Recibes este correo porque alguien se registró con esta dirección. Si no fuiste tú, ignóralo: sin confirmar, la cuenta no se puede usar.",
+  });
+  return { subject: "Confirma tu correo en tools4foresight", html, text };
 }

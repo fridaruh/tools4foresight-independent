@@ -9,7 +9,7 @@
  *
  *   1. Quién invita: org_admin a su org sí; org_admin a OTRA org no; member no;
  *      platform_admin a cualquiera.
- *   2. Por correo: se guarda solo el hash (32 bytes -> 43 chars base64url); el
+ *   2. Por correo (aceptar exige correo verificado -> email_not_verified): se guarda solo el hash (32 bytes -> 43 chars base64url); el
  *      correo lleva el enlace; aceptar con el email correcto crea la membresía con
  *      el rol elegido; con otro email -> wrong_email; reuso -> already_used.
  *   3. Expirada -> expired; revocada -> revoked (y revocar es por org: el id de una
@@ -153,6 +153,18 @@ async function main() {
       acceptInvitation({ token: tokenEmail, userId: wrong }),
     );
     check("…y no creó membresía", (await membershipsOf(wrong)).length === 0);
+
+    // Correo sin verificar (registro con contraseña con un correo ajeno): no entra.
+    const unverified = await fx.createUser("unverified", { emailVerified: false });
+    const unverifiedEmail = await userEmail(unverified);
+    await createEmailInvitation({ actor: adminA, orgId: A.orgId, email: unverifiedEmail, role: "member", baseUrl: BASE });
+    await expectCode("aceptar con el correo invitado SIN verificar -> email_not_verified", "email_not_verified", () =>
+      acceptInvitation({ token: lastTokenTo(unverifiedEmail), userId: unverified }),
+    );
+    check("…y no creó membresía", (await membershipsOf(unverified)).length === 0);
+    await prisma.user.update({ where: { id: unverified }, data: { emailVerified: true } });
+    await acceptInvitation({ token: lastTokenTo(unverifiedEmail), userId: unverified });
+    check("verificado el correo, la misma invitación sí se acepta", (await membershipsOf(unverified)).length === 1);
 
     const accepted = await acceptInvitation({ token: tokenEmail, userId: invitee });
     const inviteeMs = await membershipsOf(invitee);

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { LogoutButton } from "@/components/LogoutButton";
 import { AcceptInvitationButton } from "@/components/InvitationAcceptForms";
+import { ResendVerification } from "@/components/EmailVerification";
 import { getInvitationPreview, statusError } from "@/lib/invitations";
 import { getSessionContext } from "@/lib/require-user";
 
@@ -81,6 +82,17 @@ export default async function InvitacionPage({ params }: { params: Promise<{ tok
             Ya perteneces a otra organización. Hoy cada persona pertenece a una sola: para aceptar tendrías que salir
             primero de la tuya.
           </p>
+        </>
+      );
+    } else if (!ctx.identity.emailVerified) {
+      body = (
+        <>
+          {intro}
+          <p className="text-sm text-danger">
+            Antes de aceptar tienes que verificar tu correo ({ctx.identity.email}). Pide un enlace nuevo:
+            llega en un minuto.
+          </p>
+          <ResendVerification email={ctx.identity.email} from={here} />
         </>
       );
     } else if (
