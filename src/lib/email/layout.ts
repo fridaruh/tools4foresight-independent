@@ -15,7 +15,9 @@ const SURFACE = "#ffffff";
 const INK_SUBTLE = "#63635f";
 const INK_TERTIARY = "#8a8a85";
 
-const SANS = "'Inter Tight','Helvetica Neue',Helvetica,Arial,sans-serif";
+// Cuerpo en Inter (--font-sans); títulos en Inter Tight (--font-display).
+const SANS = "'Inter','Helvetica Neue',Helvetica,Arial,sans-serif";
+const DISPLAY = "'Inter Tight','Helvetica Neue',Helvetica,Arial,sans-serif";
 const MONO = "'IBM Plex Mono','Courier New',Courier,monospace";
 
 // 11px uppercase con tracking: el equivalente inline de .label-mono.
@@ -79,7 +81,7 @@ export function renderEmail(input: EmailLayoutInput): { html: string; text: stri
 
 <tr><td style="background-color:${SURFACE};border:1px solid ${INK};padding:36px 32px;">
   <p style="margin:0 0 18px;${LABEL_MONO}color:${ORANGE};">${escapeHtml(input.kicker)}</p>
-  <h1 style="margin:0 0 14px;font-family:${SANS};font-size:26px;line-height:30px;font-weight:700;letter-spacing:-0.5px;text-transform:uppercase;color:${INK};">${escapeHtml(input.heading)}</h1>
+  <h1 style="margin:0 0 14px;font-family:${DISPLAY};font-size:26px;line-height:30px;font-weight:700;letter-spacing:-0.5px;text-transform:uppercase;color:${INK};">${escapeHtml(input.heading)}</h1>
   ${paragraphs}
 
   <table role="presentation" cellpadding="0" cellspacing="0"><tr>
