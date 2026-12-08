@@ -56,7 +56,7 @@ async function handler(
   // es, traer sus vecinos. Lectura pura, sin LLM/HTTP de por medio (CLAUDE.md §2).
   const data = await withOwner(ownerId, async (tx) => {
     // Para un `member`, una señal `pending` no existe: 404 igual que un id ajeno.
-    const signal = await tx.likedItem.findFirst({
+    const signal = await tx.signal.findFirst({
       where: withSignalVisibility({ orgRole }, { id }),
       select: { id: true },
     });

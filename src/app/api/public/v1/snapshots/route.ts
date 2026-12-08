@@ -5,7 +5,7 @@
  * Cada snapshot es una foto completa del mapa del banco en un momento. Con dos o
  * más se ve nacer, crecer y apagarse a los temas: es la base de cualquier lectura
  * de evolución. Cursor por ID (`v1i…`, ver public-cursor.ts) porque el orden es
- * por `takenAt`, no por `likedAt` — el cursor keyset de `/signals` no aplica aquí.
+ * por `takenAt`, no por `addedAt` — el cursor keyset de `/signals` no aplica aquí.
  */
 import type { NextRequest } from "next/server";
 import { withOwner } from "@/lib/tenant-db";

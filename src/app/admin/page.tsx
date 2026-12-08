@@ -1,9 +1,7 @@
 import { requirePlatformAdminPage } from "@/lib/require-user";
 import { withPlatformBypass } from "@/lib/tenant-db";
 import { getAdminOverview } from "@/lib/admin-service";
-import { isXCreditsDepleted } from "@/lib/platform-flags";
 import { AdminTenantsTable, type AdminTenantDTO } from "@/components/AdminTenantsTable";
-import { AdminXCreditsFlag } from "@/components/AdminXCreditsFlag";
 import { AdminCreateOrganizationForm } from "@/components/AdminCreateOrganizationForm";
 import { AdminConsumoSection } from "@/components/AdminConsumoSection";
 import { currentMonth, getPlatformMonth } from "@/lib/telemetry-report";
@@ -29,10 +27,7 @@ export default async function AdminPage({
   const month = mes && /^\d{4}-(0[1-9]|1[0-2])$/.test(mes) ? mes : current;
   const consumo = await getPlatformMonth(month);
 
-  const [{ totals, tenants }, xCreditsDepleted] = await Promise.all([
-    withPlatformBypass((tx) => getAdminOverview(tx)),
-    isXCreditsDepleted(),
-  ]);
+  const { totals, tenants } = await withPlatformBypass((tx) => getAdminOverview(tx));
 
   const tenantDtos: AdminTenantDTO[] = tenants.map((t) => ({
     orgId: t.orgId,
@@ -40,8 +35,6 @@ export default async function AdminPage({
     focus: t.focus,
     billing: t.billing,
     members: t.members,
-    xConnected: t.xConnected,
-    xUsername: t.xUsername,
     itemsTotal: t.itemsTotal,
     itemsPublished: t.itemsPublished,
     lastJobRun: t.lastJobRun ? { ...t.lastJobRun, at: t.lastJobRun.at.toISOString() } : null,
@@ -58,7 +51,7 @@ export default async function AdminPage({
       <header>
         <h1 className="section-title text-ink">Admin</h1>
         <p className="text-sm text-ink-subtle">
-          Operación de la plataforma: organizaciones, miembros, uso, cuotas y el flag global de créditos de X.
+          Operación de la plataforma: organizaciones, miembros, uso y cuotas.
         </p>
       </header>
 
@@ -72,8 +65,8 @@ export default async function AdminPage({
           <p className="mt-1 text-2xl font-medium tabular-nums text-ink">{totals.active7d}</p>
         </div>
         <div className="border border-hairline bg-surface-1 p-4">
-          <p className="label-mono text-ink-tertiary">Páginas X hoy</p>
-          <p className="mt-1 text-2xl font-medium tabular-nums text-ink">{totals.xPagesToday}</p>
+          <p className="label-mono text-ink-tertiary">Llamadas Ollama hoy</p>
+          <p className="mt-1 text-2xl font-medium tabular-nums text-ink">{totals.ollamaCallsToday}</p>
         </div>
         <div className="border border-hairline bg-surface-1 p-4">
           <p className="label-mono text-ink-tertiary">Tokens OpenAI 30d</p>
@@ -82,8 +75,6 @@ export default async function AdminPage({
           </p>
         </div>
       </section>
-
-      <AdminXCreditsFlag initialDepleted={xCreditsDepleted} />
 
       <AdminConsumoSection report={consumo} current={current} />
 
@@ -99,7 +90,7 @@ export default async function AdminPage({
       <section className="flex flex-col gap-3">
         <h2 className="section-heading text-ink">Organizaciones</h2>
         <p className="text-sm text-ink-subtle">
-          Uso de los últimos 30 días por tipo de evento (x_page, ollama_call, openai_embed). Edita
+          Uso de los últimos 30 días por tipo de evento (ollama_call, openai_embed). Edita
           la cuota y guarda: aplica en la próxima corrida del pipeline.
         </p>
         <AdminTenantsTable tenants={tenantDtos} />

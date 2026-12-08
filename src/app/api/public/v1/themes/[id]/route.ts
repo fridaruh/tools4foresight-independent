@@ -57,7 +57,7 @@ async function handler(
     // `member`, uno `pending` (una señal que volvió a la bandeja después de la
     // última corrida del grafo) no sale — si saliera, sería un id que
     // `/signals/{id}` le responde con 404 y la confirmación de que existe.
-    const existing = await tx.likedItem.findMany({
+    const existing = await tx.signal.findMany({
       where: withSignalVisibility({ orgRole }, { id: { in: cluster.lastMemberIds } }),
       select: { id: true },
     });

@@ -2,25 +2,21 @@ import type { Category } from "@/generated/prisma/client";
 import { fallbackCategory } from "@/lib/categories";
 import { ollamaChat, withOneRetry } from "@/lib/ollama";
 import type { TelemetryBase } from "@/lib/telemetry";
+import { BODY_LIMITS, signalTextLines, type SignalTextInput } from "@/lib/signal-text";
 
-// Un solo item puede tener poco texto (un tweet suelto) o bastante (tweet + titulo +
-// descripcion del link). Se clasifican en lotes para no hacer una llamada por like:
-// con ~4k items pendientes, de uno en uno serian ~4k llamadas.
+// Una señal puede tener poco texto (solo la URL, si el sitio no dejo leer nada) o
+// bastante (titulo + descripcion + nota). Se clasifican en lotes para no hacer una
+// llamada por señal: con ~4k pendientes, de una en una serian ~4k llamadas.
 export const BATCH_SIZE = 20;
 
 /** Un lote de 20 tarda ~25s con gpt-oss:120b; 90s deja margen sin colgar la corrida. */
 const REQUEST_TIMEOUT_MS = 90_000;
 
-export type CategorizationInput = {
-  tweetId: string;
-  authorHandle: string;
-  tweetText: string;
-  contentTitle: string | null;
-  contentDescription: string | null;
-};
+export type CategorizationInput = SignalTextInput;
 
 export type CategorizationResult = {
-  tweetId: string;
+  /** Id de la señal (`signals.id`). */
+  id: string;
   category: string;
   confidence: number;
   reasoning: string;
@@ -41,7 +37,7 @@ export function buildSystemPrompt(categories: Category[]): string {
     })
     .join("\n\n");
 
-  return `Clasificas tweets que una persona marco como "me gusta", para que pueda reencontrarlos despues.
+  return `Clasificas señales (enlaces a articulos y publicaciones) que una organizacion guardo en su banco de vigilancia, para que pueda reencontrarlas despues.
 
 Categorias disponibles:
 
@@ -57,19 +53,10 @@ Reglas:
 }
 
 function renderItem(item: CategorizationInput, index: number): string {
-  // Se numera con un indice chico en vez del tweetId: los ids de X son snowflakes de
-  // 19 digitos y varios modelos los emiten como number, que pierde precision arriba de
-  // 2^53 y deja de hacer match (gpt-oss:120b lo hacia en el 100% de los items).
-  const parts = [
-    `index: ${index + 1}`,
-    `autor: @${item.authorHandle}`,
-    `tweet: ${item.tweetText.slice(0, 500)}`,
-  ];
-  if (item.contentTitle) parts.push(`titulo del link: ${item.contentTitle.slice(0, 200)}`);
-  if (item.contentDescription) {
-    parts.push(`descripcion del link: ${item.contentDescription.slice(0, 400)}`);
-  }
-  return parts.join("\n");
+  // Se numera con un indice chico en vez del id de la señal: un uuid copiado por el
+  // modelo se corrompe facil (un caracter de menos y deja de hacer match), y un
+  // entero chico no.
+  return [`index: ${index + 1}`, ...signalTextLines(item, { body: BODY_LIMITS.categorize })].join("\n");
 }
 
 const RESULT_SCHEMA = {
@@ -163,7 +150,7 @@ async function requestBatch(
 
     if (!category) {
       return {
-        tweetId: item.tweetId,
+        id: item.id,
         category: fallback?.name ?? "Otros",
         confidence: 0,
         reasoning: "El modelo no devolvio resultado para este item.",
@@ -174,7 +161,7 @@ async function requestBatch(
     const confidence = typeof result?.confidence === "number" ? result.confidence : 0;
 
     return {
-      tweetId: item.tweetId,
+      id: item.id,
       category,
       // Se acota a [0,1]: algun modelo devuelve la confianza en porcentaje (85 en vez
       // de 0.85) y eso descuadraria cualquier filtro por confianza.

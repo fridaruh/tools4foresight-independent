@@ -10,7 +10,7 @@
  *     existe" de "existe pero no es para ti"), y no aparece como vecina, como
  *     miembro de un tema ni como nodo del grafo.
  *
- * Todo endpoint que devuelva o cuente señales (`liked_items`) compone su `where`
+ * Todo endpoint que devuelva o cuente señales (`signals`) compone su `where`
  * con `signalVisibilityWhere(viewer)` o, si la señal va por una relación
  * (`semantic_links.itemA/itemB`), con `signalRelationVisibility(viewer)`. La regla
  * no se reescribe a mano en ningún route handler: si cambia (p. ej. un rol nuevo),
@@ -42,24 +42,24 @@ export function seesUnpublishedSignals(viewer: SignalViewer): boolean {
   return viewer.orgRole === "org_admin";
 }
 
-const PUBLISHED_ONLY: Prisma.LikedItemWhereInput = { publishStatus: "published" };
+const PUBLISHED_ONLY: Prisma.SignalWhereInput = { publishStatus: "published" };
 
 /**
- * Cláusula de visibilidad sobre `liked_items`. `{}` (sin restricción) para
+ * Cláusula de visibilidad sobre `signals`. `{}` (sin restricción) para
  * `org_admin`; `{ publishStatus: "published" }` para `member`. Pensada para ir
  * dentro de un `AND` junto al resto del `where` — ver `withSignalVisibility`.
  *
  * Devuelve siempre un objeto nuevo: nadie puede mutar la constante compartida.
  */
-export function signalVisibilityWhere(viewer: SignalViewer): Prisma.LikedItemWhereInput {
+export function signalVisibilityWhere(viewer: SignalViewer): Prisma.SignalWhereInput {
   return seesUnpublishedSignals(viewer) ? {} : { ...PUBLISHED_ONLY };
 }
 
 /** `where` existente + la regla de visibilidad, combinados con `AND` (nunca fusionando claves). */
 export function withSignalVisibility(
   viewer: SignalViewer,
-  where: Prisma.LikedItemWhereInput,
-): Prisma.LikedItemWhereInput {
+  where: Prisma.SignalWhereInput,
+): Prisma.SignalWhereInput {
   return seesUnpublishedSignals(viewer) ? where : { AND: [where, { ...PUBLISHED_ONLY }] };
 }
 
@@ -68,7 +68,7 @@ export function withSignalVisibility(
  * `undefined` para `org_admin`: así el caller hace
  * `...(vis ? { itemB: vis } : {})` y para el admin no se agrega ningún JOIN.
  */
-export function signalRelationVisibility(viewer: SignalViewer): Prisma.LikedItemWhereInput | undefined {
+export function signalRelationVisibility(viewer: SignalViewer): Prisma.SignalWhereInput | undefined {
   return seesUnpublishedSignals(viewer) ? undefined : { ...PUBLISHED_ONLY };
 }
 

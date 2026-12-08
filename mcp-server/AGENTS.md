@@ -26,7 +26,8 @@ lee `docs/ARCHITECTURE.md` y `docs/API.md`.
 - Un **tema** es un linaje que persiste entre corridas; puede **morir** y
   **resucitar**. Un tema muerto es un **fósil**, no un borrado: se dice "fósil",
   nunca "eliminado".
-- **`likedAt` es una estimación**: se muestra siempre con `~`.
+- **Las fechas de una señal son exactas**: `addedAt` (entró al banco) no es
+  `articlePublishedAt` (el artículo) ni `publishedAt` (se publicó en el banco).
 - **El porcentaje de similitud no se le muestra a una persona**: se usa
   `strength` (fuerte/media/débil). El `score` es para el razonamiento del agente.
 - Los **ids de macro-tema no son estables** entre corridas.

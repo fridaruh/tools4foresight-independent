@@ -5,7 +5,6 @@ import {
   externalInline,
   formatDate,
   formatDateTime,
-  formatEstimatedDate,
   formatHorizonLabel,
   formatThemeStatus,
   formatThemeVitality,
@@ -42,8 +41,8 @@ export function formatThemeSummary(theme: ThemeSummaryDTO): string {
   lines.push(`- **Tamaño**: ${theme.size} señales`);
   lines.push(`- **Vitalidad**: ${formatThemeVitality(theme.vitality, theme.status)}`);
   if (theme.macroTheme) lines.push(`- **Macro-tema**: ${externalInline(theme.macroTheme.name)}`);
-  // ESTIMADA: es el `likedAt` de la señal más reciente del tema.
-  if (theme.lastSignalAt) lines.push(`- **Última señal**: ${formatEstimatedDate(theme.lastSignalAt)}`);
+  // Es el `addedAt` (exacto) de la señal más reciente del tema.
+  if (theme.lastSignalAt) lines.push(`- **Última señal**: ${formatDate(theme.lastSignalAt)}`);
   lines.push('');
   lines.push(externalBlock(theme.summary));
   return lines.join('\n');

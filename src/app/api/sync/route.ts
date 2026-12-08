@@ -11,36 +11,34 @@ export const maxDuration = 300;
 const COOLDOWN_MS = 30 * 60 * 1000;
 
 /**
- * Reparto del presupuesto entre las cuatro etapas. Suman 280 s de los 300 de la
+ * Reparto del presupuesto entre las tres etapas. Suman 280 s de los 300 de la
  * función; los 20 restantes son el margen para responder.
  *
  * `analyze` no lleva número fijo: se queda con TODO lo que sobre. Es la etapa
  * incremental por diseño (lo que no alcance lo levanta el cron), así que es la
- * única que puede absorber la variabilidad de las tres anteriores sin que el
+ * única que puede absorber la variabilidad de las anteriores sin que el
  * usuario note nada.
  */
 const TOTAL_BUDGET_MS = 280_000;
-const STAGE_BUDGET_MS: Record<"ingest" | "fetch" | "categorize", number> = {
-  ingest: 60_000,
-  fetch: 40_000,
-  categorize: 80_000,
+const STAGE_BUDGET_MS: Record<"fetch" | "categorize", number> = {
+  fetch: 60_000,
+  categorize: 100_000,
 };
 
 /**
  * `POST /api/sync` — "Correr mi pipeline" (PLAN §3.12).
  *
- * Encadena ingest → fetch → categorize → analyze para el tenant de la sesión.
- * Es el mismo trabajo que hacen los cuatro crons, pero en una sola llamada y
- * ahora mismo, para que quien acaba de conectar su cuenta de X no tenga que
- * esperar a mañana.
+ * Encadena fetch → categorize → analyze para el tenant de la sesión. Es el
+ * mismo trabajo que hacen los crons, pero en una sola llamada y ahora mismo,
+ * para que quien acaba de cargar enlaces no tenga que esperar a mañana.
  *
  * Cada etapa corre por `runJob`, así que cada una deja su fila en `job_runs`
  * igual que si la hubiera disparado el cron: `/conexion` no distingue.
  *
- * La cadena NO se corta si una etapa falla. Que Ollama esté caído no debe
- * impedir que los likes queden guardados, y que la ingesta se tope con el rate
- * limit de X no debe impedir categorizar lo que ya estaba pendiente. Cada
- * etapa reporta lo suyo y el resumen lo dice.
+ * La cadena NO se corta si una etapa falla. Que un sitio bloquee la lectura de
+ * sus enlaces no debe impedir categorizar lo que ya estaba pendiente, y que
+ * Ollama esté caído no debe borrar lo que el fetch sí avanzó. Cada etapa
+ * reporta lo suyo y el resumen lo dice.
  */
 export async function POST() {
   const user = await requireOrgAdminApi();
@@ -69,9 +67,8 @@ export async function POST() {
     stages[name] = await runJob(name, user.orgId, { trigger: "chain", budgetMs });
   };
 
-  // Una etapa nunca puede pedir más de lo que queda del total: si la ingesta se
-  // comió 90 s de sus 60 (una página lenta de X), fetch arranca ya recortado.
-  await runStage("ingest", Math.min(STAGE_BUDGET_MS.ingest, leftMs()));
+  // Una etapa nunca puede pedir más de lo que queda del total: si el fetch se
+  // comió más de sus 60 s (un sitio lento), categorize arranca ya recortado.
   await runStage("fetch", Math.min(STAGE_BUDGET_MS.fetch, leftMs()));
   await runStage("categorize", Math.min(STAGE_BUDGET_MS.categorize, leftMs()));
   await runStage("analyze", leftMs());
@@ -102,7 +99,6 @@ export async function POST() {
 
 /** Etiqueta de lo que cuenta `processed` en cada etapa. */
 const STAGE_LABEL: Record<string, string> = {
-  ingest: "likes",
   fetch: "links",
   categorize: "categorizados",
   analyze: "analizados",
@@ -110,7 +106,7 @@ const STAGE_LABEL: Record<string, string> = {
 
 /**
  * Una línea para poner junto al botón:
- * `+3 likes · 5 links · 12 categorizados · faltan 41 por analizar`.
+ * `5 links · 12 categorizados · faltan 41 por analizar`.
  *
  * Las etapas que no movieron nada se omiten en vez de reportar ceros; los
  * errores van al final, porque una etapa caída no invalida lo que sí avanzó.

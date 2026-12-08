@@ -19,8 +19,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 const DOMAIN_RULES = [
   "Reglas del banco de señales de la organización de la persona con la que hablas (respétalas al redactar):",
   "",
-  "- La fecha en que se guardó una señal (`likedAt`) es una ESTIMACIÓN, no un dato: la API de X",
-  "  no expone cuándo ocurrió un like. Muéstrala siempre con `~` (ej. «~25 ago 2026»).",
+  "- Una señal es un enlace que alguien de la organización agregó al banco. `addedAt` es la fecha",
+  "  EXACTA en que entró; `articlePublishedAt`, la del artículo (puede faltar). No uses `~`.",
   "- Un tema es un LINAJE que persiste entre corridas. Un tema muerto es un FÓSIL, no un borrado:",
   "  se conserva y puede resucitar. Nunca digas «eliminado» ni «se perdió».",
   "- NO le muestres a una persona el porcentaje de similitud entre señales: usa `strength`",

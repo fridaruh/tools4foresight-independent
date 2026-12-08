@@ -3,7 +3,7 @@ import { EnrichTable, type EnrichRow } from "@/components/EnrichTable";
 import { EnrichFiltersBar } from "@/components/EnrichFiltersBar";
 import { RunJobButton } from "@/components/RunJobButton";
 import { toBoardItem } from "@/lib/board-item";
-import { buildWhere, filtersFromSearchParams } from "@/lib/liked-items-query";
+import { buildWhere, filtersFromSearchParams } from "@/lib/signals-query";
 import { ANALYSIS_WINDOW } from "@/lib/jobs/analyze";
 import { requireOrgAdminPage } from "@/lib/require-user";
 import { isPublishStatus, type PublishStatus } from "@/lib/publish";
@@ -28,7 +28,7 @@ export default async function EnrichPage({
     if (typeof value === "string") params.set(key, value);
   }
   const filters = filtersFromSearchParams(params);
-  // Descartar saca el item de esta tabla, no del catalogo: la pantalla de likes lo
+  // Descartar saca el item de esta tabla, no del catalogo: la pantalla de catálogo lo
   // sigue mostrando. `?descartados=1` es la vista para revisarlos y devolverlos.
   const discardedView = params.get("descartados") === "1";
   // Por default se ve lo ya publicado: la cola de pendientes queda a un click en
@@ -50,18 +50,18 @@ export default async function EnrichPage({
     orgId,
     async (tx) => {
       return Promise.all([
-        tx.likedItem.findMany({
+        tx.signal.findMany({
           where,
-          orderBy: [{ likedAt: "desc" }, { tweetId: "desc" }],
+          orderBy: [{ addedAt: "desc" }, { id: "desc" }],
           take: PAGE_SIZE,
           skip: offset,
           include: { customFields: true },
         }),
-        tx.likedItem.count({ where }),
+        tx.signal.count({ where }),
         tx.customFieldDefinition.findMany({ orderBy: [{ position: "asc" }, { createdAt: "asc" }] }),
-        tx.likedItem.groupBy({ by: ["category"], _count: { _all: true } }),
-        tx.likedItem.count({ where: { enrichDiscarded: true } }),
-        tx.likedItem.groupBy({
+        tx.signal.groupBy({ by: ["category"], _count: { _all: true } }),
+        tx.signal.count({ where: { enrichDiscarded: true } }),
+        tx.signal.groupBy({
           by: ["publishStatus"],
           where: { enrichDiscarded: discardedView },
           _count: { _all: true },
@@ -144,7 +144,7 @@ export default async function EnrichPage({
             ) : (
               <>
                 El TL;DR, el impacto y el «por qué importa» los escribe el modelo sobre los {ANALYSIS_WINDOW}{" "}
-                likes más recientes; doble click sobre el texto para corregirlo. La categoría y
+                señales más recientes; doble click sobre el texto para corregirlo. La categoría y
                 PESTEL se guardan con el botón Guardar de la fila.
               </>
             )}

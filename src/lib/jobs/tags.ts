@@ -10,6 +10,7 @@
 import { TAGS_BATCH_SIZE, tagsGenerateBatch, type TagsGenerateInput } from "@/lib/tags-generate";
 import { budgetExceeded, type JobFn } from "@/lib/jobs/types";
 import { withOwner } from "@/lib/tenant-db";
+import { SIGNAL_TEXT_SELECT } from "@/lib/signal-text";
 
 const CONCURRENCY = 4;
 const MAX_ITEMS_PER_RUN = 400;
@@ -19,14 +20,16 @@ const PENDING_WHERE = {
   enrichDiscarded: false,
   tags: { equals: [] as string[] },
   tagsSource: { not: "manual" },
+  // Sin contenido todavía (el fetch aún no corre o la va a borrar): ver jobs/categorize.ts.
+  fetchStatus: { not: "pending" },
 } as const;
 
 export const runTags: JobFn = async (ctx) => {
   const pending = await withOwner(ctx.ownerId, (tx) =>
-    tx.likedItem.findMany({
+    tx.signal.findMany({
       where: { ownerId: ctx.ownerId, ...PENDING_WHERE },
-      orderBy: [{ likedAt: "desc" }],
-      select: { tweetId: true, tweetText: true, contentTitle: true, contentDescription: true },
+      orderBy: [{ addedAt: "desc" }],
+      select: SIGNAL_TEXT_SELECT,
       take: MAX_ITEMS_PER_RUN,
     }),
   );
@@ -54,10 +57,10 @@ export const runTags: JobFn = async (ctx) => {
       const writes = await withOwner(ctx.ownerId, (tx) =>
         Promise.all(
           results.map((result) =>
-            tx.likedItem.updateMany({
+            tx.signal.updateMany({
               // El guard repite la condición de la consulta: si el usuario editó las
               // etiquetas a mano mientras corría el job, su edición gana.
-              where: { ownerId: ctx.ownerId, tweetId: result.tweetId, ...PENDING_WHERE },
+              where: { ownerId: ctx.ownerId, id: result.id, ...PENDING_WHERE },
               data: { tags: result.tags, tagsSource: "auto", tagsGeneratedAt: new Date() },
             }),
           ),
@@ -80,7 +83,7 @@ export const runTags: JobFn = async (ctx) => {
   }
 
   const remaining = await withOwner(ctx.ownerId, (tx) =>
-    tx.likedItem.count({ where: { ownerId: ctx.ownerId, ...PENDING_WHERE } }),
+    tx.signal.count({ where: { ownerId: ctx.ownerId, ...PENDING_WHERE } }),
   );
 
   return {

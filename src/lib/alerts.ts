@@ -3,9 +3,9 @@
  *
  * `sendAdminAlert(kind, subject, body)` es el único punto de salida: quien la
  * llama no sabe (ni le importa) si el correo se mandó, se dedupe o solo se
- * logueó. Los tres disparadores del plan —créditos de X agotados, 5 corridas
- * seguidas en error de un tenant, gasto diario por encima del umbral— llaman a
- * esta función y ya.
+ * logueó. Los disparadores —5 corridas seguidas en error de un tenant, gasto
+ * diario por encima del umbral— llaman a esta función y ya. (El de créditos de X
+ * agotados se fue con la ingesta de X en la Fase 3.)
  *
  * Dedupe: cada `kind` tiene su propio `platform_flags.key = alert:<kind>:lastSentAt`.
  * Si ya se mandó una alerta de ese `kind` hace menos de 24 h, esta llamada no

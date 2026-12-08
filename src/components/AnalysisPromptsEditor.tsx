@@ -106,7 +106,7 @@ export function AnalysisPromptsEditor({
       <PromptEditor
         promptKey="tldr"
         title="System prompt · TL;DR"
-        description="Las instrucciones para el resumen de ~100 palabras sobre lo que trata el tweet o artículo. Es la primera columna de la tabla de análisis."
+        description="Las instrucciones para el resumen de ~100 palabras sobre lo que trata el artículo enlazado. Es la primera columna de la tabla de análisis."
         initial={tldr}
       />
       <PromptEditor

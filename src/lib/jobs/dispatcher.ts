@@ -21,20 +21,13 @@
  */
 import { waitUntil } from "@vercel/functions";
 import { withPlatformBypass } from "@/lib/tenant-db";
-import { isXCreditsDepleted } from "@/lib/platform-flags";
 import type { JobName } from "@/lib/jobs/types";
 
 export type SkipReason =
   /** `user_quotas.pipeline_enabled = false`: el tenant apagó su pipeline. */
   | "pipeline_disabled"
-  /** Sin `x_auth_tokens`: nunca conectó su cuenta de X, no hay nada que procesar. */
-  | "x_not_connected"
-  /** X respondió 429 y el cursor guarda hasta cuándo no molestarla. */
-  | "x_rate_limited"
   /** Su grafo no cambió desde la última corrida (PLAN 3.10). */
-  | "graph_not_dirty"
-  /** Flag global: la X App compartida se quedó sin créditos. Aplica a todos. */
-  | "x_credits_depleted";
+  | "graph_not_dirty";
 
 export type SkippedTenant = { ownerId: string; reason: SkipReason };
 
@@ -54,13 +47,12 @@ export type DispatchResult = {
  *
  * Reglas, en orden:
  *   1. `pipelineEnabled` — vale para todos los jobs.
- *   2. X conectado — vale para todos: sin `x_auth_tokens` el tenant no tiene ni
- *      va a tener señales, así que ninguna etapa tiene sentido para él.
- *   3. solo `ingest`: si el cursor trae `retryAfter` en el futuro (429 de X), se
- *      salta; y si el flag GLOBAL de créditos está prendido no se despacha nada,
- *      porque el problema es de la X App compartida, no del tenant.
- *   4. solo `graph`: `graphDirtyAt != null` — nadie publicó ni despublicó desde
+ *   2. solo `graph`: `graphDirtyAt != null` — nadie publicó ni despublicó desde
  *      la última corrida, el grafo ya está al día.
+ *
+ * Desde la Fase 3 no hay ingesta: las señales entran porque alguien de la
+ * organización pega enlaces, así que no hay "conexión" que exigir. Un tenant sin
+ * señales recibe la corrida y devuelve `processed: 0` (ver el párrafo siguiente).
  *
  * A propósito NO se calcula "trabajo pendiente" para fetch/categorize/analyze/
  * embed: contar pendientes por tenant es una query por tenant y por etapa, y el
@@ -71,27 +63,16 @@ export type DispatchResult = {
  * cross-tenant. Es uno de los tres usos legítimos que documenta tenant-db.ts.
  */
 export async function listTenants(job: JobName): Promise<TenantSelection> {
-  if (job === "ingest" && (await isXCreditsDepleted())) {
-    return { eligible: [], skipped: [{ ownerId: "*", reason: "x_credits_depleted" }] };
-  }
-
   const rows = await withPlatformBypass((tx) =>
     tx.userQuota.findMany({
       select: {
         ownerId: true,
         pipelineEnabled: true,
         graphDirtyAt: true,
-        owner: {
-          select: {
-            xAuthToken: { select: { id: true } },
-            ingestionCursor: { select: { retryAfter: true } },
-          },
-        },
       },
     }),
   );
 
-  const now = Date.now();
   const eligible: string[] = [];
   const skipped: SkippedTenant[] = [];
 
@@ -99,17 +80,6 @@ export async function listTenants(job: JobName): Promise<TenantSelection> {
     if (!row.pipelineEnabled) {
       skipped.push({ ownerId: row.ownerId, reason: "pipeline_disabled" });
       continue;
-    }
-    if (!row.owner.xAuthToken) {
-      skipped.push({ ownerId: row.ownerId, reason: "x_not_connected" });
-      continue;
-    }
-    if (job === "ingest") {
-      const retryAfter = row.owner.ingestionCursor?.retryAfter;
-      if (retryAfter && retryAfter.getTime() > now) {
-        skipped.push({ ownerId: row.ownerId, reason: "x_rate_limited" });
-        continue;
-      }
     }
     if (job === "graph" && row.graphDirtyAt === null) {
       skipped.push({ ownerId: row.ownerId, reason: "graph_not_dirty" });

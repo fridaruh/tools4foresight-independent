@@ -13,11 +13,11 @@ Cada tabla con `owner_id` está protegida por RLS (Row-Level Security) en Postgr
 ```typescript
 // ✓ Correcto
 const items = await withOwner(user.orgId, (tx) =>
-  tx.$queryRaw`SELECT id FROM liked_items WHERE owner_id = ${user.orgId} AND publish_status = 'published'`
+  tx.$queryRaw`SELECT id FROM signals WHERE owner_id = ${user.orgId} AND publish_status = 'published'`
 );
 
 // ✗ Incorrecto — raw SQL fuera de withOwner devuelve 0 filas
-const items = await prisma.$queryRaw`SELECT * FROM liked_items WHERE id = '123'`;
+const items = await prisma.$queryRaw`SELECT * FROM signals WHERE id = '123'`;
 ```
 
 **Prisma ORM:** usa `tenantClient(ownerId)` para queries automatizadas:
@@ -26,7 +26,7 @@ const items = await prisma.$queryRaw`SELECT * FROM liked_items WHERE id = '123'`
 import { tenantClient } from "@/lib/tenant-db";
 
 const tx = tenantClient(user.orgId);
-const items = await tx.likedItem.findMany({
+const items = await tx.signal.findMany({
   where: { publishStatus: "published" },
 });
 // El tenantClient ya inyecta owner_id = orgId en el WHERE
@@ -34,11 +34,10 @@ const items = await tx.likedItem.findMany({
 
 **Modelos de tenant** (columna de dueño = id de organización):
 
-- likedItem, likedItemCustomField, customFieldDefinition
+- signal, signalCustomField, customFieldDefinition
 - category, semanticLink, semanticCluster, macroCluster
 - graphSnapshot, graphSnapshotCluster, graphSnapshotMember
 - promptSetting, jobRun, userQuota, usageEvent (`owner_id`)
-- ingestionCursor, xAuthToken: legado de X (se borran en Fase 3); conservan la columna `user_id`, pero su valor es el id de la organización
 
 Ver `src/lib/tenant-db.ts` → `TENANT_MODEL_FIELD`.
 
@@ -95,20 +94,20 @@ registro nuevo no tiene banco.
 
 ## 2. No mantener transacciones abiertas durante llamadas LLM/HTTP
 
-Las transacciones de Postgres (especialmente con el pooler de Neon) tienen timeout y limitan concurrencia. Una llamada a Claude o X API puede tardar segundos.
+Las transacciones de Postgres (especialmente con el pooler de Neon) tienen timeout y limitan concurrencia. Una llamada a un LLM (Ollama, Claude, OpenAI) o el fetch de un artículo puede tardar segundos.
 
 **Patrón:**
 
 ```typescript
 // ✓ Correcto: datos dentro de la transacción, LLM fuera
 const items = await withOwner(userId, (tx) =>
-  tx.likedItem.findMany({ take: 10 })
+  tx.signal.findMany({ take: 10 })
 );
 
 for (const item of items) {
   const foresight = await generateForesight(item); // LLM fuera
   await withOwner(userId, (tx) =>
-    tx.likedItem.update({
+    tx.signal.update({
       where: { id: item.id },
       data: { foresight },
     })
@@ -117,11 +116,11 @@ for (const item of items) {
 
 // ✗ Incorrecto: LLM dentro de la transacción
 const result = await withOwner(userId, async (tx) => {
-  const items = await tx.likedItem.findMany();
+  const items = await tx.signal.findMany();
   return Promise.all(
     items.map(async (item) => {
       const foresight = await generateForesight(item); // ← MAL
-      return tx.likedItem.update(/* ... */);
+      return tx.signal.update(/* ... */);
     })
   );
 });
@@ -129,10 +128,10 @@ const result = await withOwner(userId, async (tx) => {
 
 ## 3. Jobs implementan JobFn y corren por tenant
 
-Cada job (ingest, fetch, categorize, analyze, embed, graph) exporta una función que cumple el contrato `JobFn`:
+Cada job (fetch, categorize, pestel, tags, analyze, embed, graph) exporta una función que cumple el contrato `JobFn`:
 
 ```typescript
-export const ingestLikes: JobFn = async (ctx: JobContext): Promise<JobResult> => {
+export const fetchContent: JobFn = async (ctx: JobContext): Promise<JobResult> => {
   const { ownerId, budgetMs, startedAt, runId, trigger } = ctx;
 
   if (budgetExceeded(ctx)) {

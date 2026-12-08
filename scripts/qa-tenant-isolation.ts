@@ -1,6 +1,6 @@
 /**
- * QA de aislamiento por tenant (criterio de aceptación de la Fase 1 y de la
- * Fase 1 "Organizaciones").
+ * QA de aislamiento por tenant (criterio de aceptación de la Fase 1, de la Fase 1
+ * "Organizaciones", del endurecimiento y de la Fase 3 "señales").
  *
  *   npx tsx scripts/qa-tenant-isolation.ts
  *
@@ -9,7 +9,7 @@
  * script monta, con fixtures de prefijo `qa-tenant-…`:
  *
  *   - org A: su admin + una segunda persona `member`, y una fila en CADA tabla de
- *     tenant (las 16 de TENANT_MODEL_FIELD).
+ *     tenant (las 14 de TENANT_MODEL_FIELD).
  *   - org B: su admin, y lo mismo.
  *   - org X: un banco completo que se borra a media corrida (cascade).
  *   - personas sueltas: una sin organización y una con dos membresías.
@@ -18,7 +18,7 @@
  *   1. RLS por tabla: con `withOwner(A)` no se ve ni se borra NADA de B en
  *      ninguna tabla de tenant (raw SQL y ORM), A sí ve lo suyo, y sin contexto
  *      todas devuelven cero filas.
- *   2. Las pruebas clásicas sobre `liked_items`: lectura/escritura cruzada,
+ *   2. Las pruebas clásicas sobre `signals`: lectura/escritura cruzada,
  *      WITH CHECK, bypass de plataforma.
  *   3. Membresía: dos personas de la misma org resuelven el mismo orgId y ven el
  *      mismo banco; persona sin org -> `none`; persona con dos -> `many` (sin
@@ -36,16 +36,28 @@
  *      persona no borra ningún banco.
  *   7. Endurecimiento (migración `20261208000000_isolation_hardening`):
  *      a. FKs compuestas por dueño: desde withOwner(A), un semantic_link, un
- *         custom field, un liked_items.cluster_id, un macro_cluster_id o un
+ *         custom field, un signals.cluster_id, un macro_cluster_id o un
  *         snapshot member que apunte a una fila de B falla por FK (y el catálogo
  *         tiene exactamente las FKs compuestas esperadas, con SET NULL (col)).
  *      b. `set_config('app.bypass_rls','on',true)` desde t4f_app ya no deja ver
  *         nada ajeno; t4f_app no puede hacer SET ROLE a t4f_platform; ninguna
  *         política menciona bypass_rls y cada tabla de tenant tiene
  *         `platform_bypass TO t4f_platform`.
- *      c. withPlatformBypass corre como t4f_platform y ve los dos bancos en las 16
+ *      c. withPlatformBypass corre como t4f_platform y ve los dos bancos en las 14
  *         tablas.
  *      d. Cero señales con enlace PDF en toda la base.
+ *   8. Fase 3 (migración `20261208020000_signals`): X salió por completo y
+ *      `liked_items` pasó a ser `signals`.
+ *      a. No existen `x_auth_tokens`, `ingestion_cursor`, `liked_items` ni
+ *         `liked_item_custom_fields`, ni índices/constraints con prefijo
+ *         `liked_item…`; `user_quotas` no tiene columnas `x_*`; no queda el flag
+ *         `x_credits_depleted` en `platform_flags`.
+ *      b. `signals` y `signal_custom_fields` tienen RLS ENABLE + FORCE,
+ *         `tenant_isolation` y `platform_bypass TO t4f_platform`.
+ *      c. La identidad de la señal es (owner_id, url): existe
+ *         `signals_owner_id_url_key`, la misma URL dos veces en una org choca por
+ *         unique, y la misma URL en otra org entra sin problema.
+ *      d. `signals.added_by_user_id` -> users(id) ON DELETE SET NULL.
  *
  * El check de "sin contexto" es la prueba de fuego: si devuelve filas, es que
  * DATABASE_URL apunta a un rol con BYPASSRLS (en Neon, `neondb_owner`) y la
@@ -72,7 +84,6 @@ import {
   createOrganization,
   resolveMembership,
 } from "../src/lib/organizations";
-import { encryptToken } from "../src/lib/token-crypto";
 import { CATEGORIES } from "../src/config/categories";
 import { QaFixtures } from "./qa-helpers/orgs";
 
@@ -120,8 +131,8 @@ const NON_TENANT_TABLES = new Set([
  * SQL crudo de abajo (los valores van siempre como parámetro).
  */
 const TENANT_TABLES: Record<TenantModel, { table: string; column: string }> = {
-  likedItem: { table: "liked_items", column: "owner_id" },
-  likedItemCustomField: { table: "liked_item_custom_fields", column: "owner_id" },
+  signal: { table: "signals", column: "owner_id" },
+  signalCustomField: { table: "signal_custom_fields", column: "owner_id" },
   customFieldDefinition: { table: "custom_field_definitions", column: "owner_id" },
   category: { table: "categories", column: "owner_id" },
   semanticLink: { table: "semantic_links", column: "owner_id" },
@@ -132,9 +143,6 @@ const TENANT_TABLES: Record<TenantModel, { table: string; column: string }> = {
   graphSnapshotMember: { table: "graph_snapshot_members", column: "owner_id" },
   promptSetting: { table: "prompt_settings", column: "owner_id" },
   jobRun: { table: "job_runs", column: "owner_id" },
-  // Legado de X: la columna sigue llamándose user_id, pero guarda el id de la org.
-  ingestionCursor: { table: "ingestion_cursor", column: "user_id" },
-  xAuthToken: { table: "x_auth_tokens", column: "user_id" },
   userQuota: { table: "user_quotas", column: "owner_id" },
   usageEvent: { table: "usage_events", column: "owner_id" },
 };
@@ -206,14 +214,13 @@ function camelToSnake(field: string): string {
 async function seedFullBank(orgId: string, label: string): Promise<string[]> {
   return withOwner(orgId, async (tx) => {
     const mkItem = (n: number) =>
-      tx.likedItem.create({
+      tx.signal.create({
         data: {
           ownerId: orgId,
-          tweetId: `qa-tenant:${label}:${n}:${randomUUID()}`,
-          authorHandle: `qa_${label}`,
-          tweetText: `señal de prueba ${n} de ${label}`,
-          tweetUrl: `https://example.test/${label}/${n}`,
-          likedAt: new Date(),
+          url: `https://example.test/qa-tenant/${label}/${n}/${randomUUID()}`,
+          domain: "example.test",
+          source: "single",
+          notes: `señal de prueba ${n} de ${label}`,
         },
         select: { id: true },
       });
@@ -221,8 +228,8 @@ async function seedFullBank(orgId: string, label: string): Promise<string[]> {
     const item2 = await mkItem(2);
 
     await tx.customFieldDefinition.create({ data: { ownerId: orgId, fieldKey: "qa_campo" } });
-    await tx.likedItemCustomField.create({
-      data: { ownerId: orgId, likedItemId: item1.id, fieldKey: "qa_campo", fieldValue: label },
+    await tx.signalCustomField.create({
+      data: { ownerId: orgId, signalId: item1.id, fieldKey: "qa_campo", fieldValue: label },
     });
     await tx.semanticLink.create({
       data: { ownerId: orgId, itemAId: item1.id, itemBId: item2.id, score: 0.9 },
@@ -263,22 +270,10 @@ async function seedFullBank(orgId: string, label: string): Promise<string[]> {
     });
     await tx.promptSetting.create({ data: { ownerId: orgId, key: `qa_${label}`, value: "qa" } });
     await tx.jobRun.create({ data: { ownerId: orgId, job: "fetch", status: "ok" } });
-    await tx.ingestionCursor.create({ data: { userId: orgId } });
-    // Token INVENTADO, cifrado con el esquema real (igual que qa-dispatch.ts) para
-    // que la rotación de claves no tropiece con él si la limpieza fallara.
-    await tx.xAuthToken.create({
-      data: {
-        userId: orgId,
-        xUserId: `qa-${label}-${orgId.slice(0, 8)}`,
-        accessToken: encryptToken(`qa-access-${orgId}`),
-        refreshToken: encryptToken(`qa-refresh-${orgId}`),
-        expiresAt: new Date(Date.now() + 3_600_000),
-      },
-    });
     await tx.usageEvent.create({ data: { ownerId: orgId, kind: "qa", units: 1 } });
 
-    // Con X "conectada", un cron real que corra mientras tanto despacharía jobs a
-    // este banco de prueba con un token falso. Se apaga el pipeline del tenant.
+    // Un cron real que corra mientras tanto despacharía jobs a este banco de
+    // prueba. Se apaga el pipeline del tenant.
     await tx.userQuota.update({ where: { ownerId: orgId }, data: { pipelineEnabled: false } });
 
     return [item1.id, item2.id];
@@ -615,8 +610,8 @@ async function checkCompositeFks(A: string, B: string, itemsA: string[], itemsB:
 
   const field = await expectFkViolation(() =>
     withOwner(A, (tx) =>
-      tx.likedItemCustomField.create({
-        data: { ownerId: A, likedItemId: itemsB[0], fieldKey: "qa_intruso", fieldValue: "x" },
+      tx.signalCustomField.create({
+        data: { ownerId: A, signalId: itemsB[0], fieldKey: "qa_intruso", fieldValue: "x" },
       }),
     ),
   );
@@ -624,10 +619,10 @@ async function checkCompositeFks(A: string, B: string, itemsA: string[], itemsB:
 
   const clusterRef = await expectFkViolation(() =>
     withOwner(A, (tx) =>
-      tx.$executeRaw`UPDATE liked_items SET cluster_id = ${bRefs.cluster!.id} WHERE id = ${itemsA[0]} AND owner_id = ${A}`,
+      tx.$executeRaw`UPDATE signals SET cluster_id = ${bRefs.cluster!.id} WHERE id = ${itemsA[0]} AND owner_id = ${A}`,
     ),
   );
-  check("withOwner(A) no puede poner una señal suya en un tema de B (liked_items.cluster_id)", clusterRef.ok, clusterRef.detail);
+  check("withOwner(A) no puede poner una señal suya en un tema de B (signals.cluster_id)", clusterRef.ok, clusterRef.detail);
 
   const macroRef = await expectFkViolation(() =>
     withOwner(A, (tx) =>
@@ -647,14 +642,14 @@ async function checkCompositeFks(A: string, B: string, itemsA: string[], itemsB:
 
   // Catálogo: las 8 FKs compuestas, con su acción; ninguna de las viejas de una columna.
   const expected: Array<{ name: string; cols: string; ref: string; del: string; setcols: string | null }> = [
-    { name: "liked_items_owner_id_cluster_id_fkey", cols: "owner_id,cluster_id", ref: "semantic_clusters", del: "n", setcols: "cluster_id" },
-    { name: "semantic_links_owner_id_item_a_id_fkey", cols: "owner_id,item_a_id", ref: "liked_items", del: "c", setcols: null },
-    { name: "semantic_links_owner_id_item_b_id_fkey", cols: "owner_id,item_b_id", ref: "liked_items", del: "c", setcols: null },
+    { name: "signals_owner_id_cluster_id_fkey", cols: "owner_id,cluster_id", ref: "semantic_clusters", del: "n", setcols: "cluster_id" },
+    { name: "semantic_links_owner_id_item_a_id_fkey", cols: "owner_id,item_a_id", ref: "signals", del: "c", setcols: null },
+    { name: "semantic_links_owner_id_item_b_id_fkey", cols: "owner_id,item_b_id", ref: "signals", del: "c", setcols: null },
     { name: "semantic_clusters_owner_id_macro_cluster_id_fkey", cols: "owner_id,macro_cluster_id", ref: "macro_clusters", del: "n", setcols: "macro_cluster_id" },
     { name: "graph_snapshot_clusters_owner_id_snapshot_id_fkey", cols: "owner_id,snapshot_id", ref: "graph_snapshots", del: "c", setcols: null },
     { name: "graph_snapshot_clusters_owner_id_cluster_id_fkey", cols: "owner_id,cluster_id", ref: "semantic_clusters", del: "c", setcols: null },
     { name: "graph_snapshot_members_owner_id_snapshot_id_fkey", cols: "owner_id,snapshot_id", ref: "graph_snapshots", del: "c", setcols: null },
-    { name: "liked_item_custom_fields_owner_id_liked_item_id_fkey", cols: "owner_id,liked_item_id", ref: "liked_items", del: "c", setcols: null },
+    { name: "signal_custom_fields_owner_id_signal_id_fkey", cols: "owner_id,signal_id", ref: "signals", del: "c", setcols: null },
   ];
   const fks = await prisma.$queryRaw<
     Array<{ name: string; tbl: string; cols: string; ref: string; del: string; setcols: string | null }>
@@ -692,17 +687,21 @@ async function checkCompositeFks(A: string, B: string, itemsA: string[], itemsB:
     wrong.join("; "),
   );
 
+  // FKs viejas de una sola columna (pre-hardening) y cualquier constraint que
+  // conserve el prefijo de antes del RENAME (liked_items_* / liked_item_custom_fields_*).
   const legacy = [
-    "liked_items_cluster_id_fkey",
+    "signals_cluster_id_fkey",
     "semantic_links_item_a_id_fkey",
     "semantic_links_item_b_id_fkey",
     "semantic_clusters_macro_cluster_id_fkey",
     "graph_snapshot_clusters_snapshot_id_fkey",
     "graph_snapshot_clusters_cluster_id_fkey",
     "graph_snapshot_members_snapshot_id_fkey",
-    "liked_item_custom_fields_liked_item_id_fkey",
-  ].filter((n) => fks.some((f) => f.name === n));
-  check("no queda ninguna FK interna vieja de una sola columna", legacy.length === 0, legacy.join(", "));
+    "signal_custom_fields_signal_id_fkey",
+  ]
+    .filter((n) => fks.some((f) => f.name === n))
+    .concat(fks.filter((f) => f.name.startsWith("liked_item")).map((f) => f.name));
+  check("no queda ninguna FK interna vieja de una sola columna ni con prefijo liked_item", legacy.length === 0, legacy.join(", "));
 
   // Ninguna FK entre dos tablas de tenant puede ser de una sola columna: si
   // alguien agrega una nueva sin el owner_id, esto lo detecta.
@@ -732,7 +731,7 @@ async function checkBypassClosed(A: string, B: string): Promise<void> {
     return out;
   });
   check(
-    "t4f_app + set_config('app.bypass_rls','on',true) sin app.owner_id ve 0 filas en las 16 tablas",
+    `t4f_app + set_config('app.bypass_rls','on',true) sin app.owner_id ve 0 filas en las ${TENANT_ENTRIES.length} tablas`,
     blind.length === 0,
     blind.join(", "),
   );
@@ -745,12 +744,12 @@ async function checkBypassClosed(A: string, B: string): Promise<void> {
       const n = await countOwner(tx, spec, { op: "<>", ownerId: A });
       if (n !== 0) out.push(`${spec.table}=${n}`);
     }
-    const viaOrm = await tx.likedItem.count({ where: { ownerId: B } });
-    if (viaOrm !== 0) out.push(`orm liked_items(B)=${viaOrm}`);
+    const viaOrm = await tx.signal.count({ where: { ownerId: B } });
+    if (viaOrm !== 0) out.push(`orm signals(B)=${viaOrm}`);
     return out;
   });
   check(
-    "withOwner(A) + set_config('app.bypass_rls','on',true) no ve filas ajenas en las 16 tablas",
+    `withOwner(A) + set_config('app.bypass_rls','on',true) no ve filas ajenas en las ${TENANT_ENTRIES.length} tablas`,
     leaks.length === 0,
     leaks.join(", "),
   );
@@ -821,7 +820,7 @@ async function checkPlatformSeesAll(A: string, B: string): Promise<void> {
   });
   check(`withPlatformBypass corre como ${PLATFORM_ROLE}`, res.role === PLATFORM_ROLE, `corre como ${res.role}`);
   check(
-    "withPlatformBypass ve los bancos de A y de B en las 16 tablas",
+    `withPlatformBypass ve los bancos de A y de B en las ${TENANT_ENTRIES.length} tablas`,
     res.missing.length === 0,
     res.missing.join(", "),
   );
@@ -838,14 +837,177 @@ async function checkNoPdfSignals(): Promise<void> {
   const [ext, fmt] = PDF_URL_PATTERNS;
   const rows = await withPlatformBypass((tx) =>
     tx.$queryRaw<CountRow[]>`
-      SELECT count(*)::int AS count FROM liked_items
-      WHERE content_url ~* ${ext}
-         OR content_url ~* ${fmt}
-         OR tweet_url   ~* ${ext}
-         OR tweet_url   ~* ${fmt}
+      SELECT count(*)::int AS count FROM signals
+      WHERE url ~* ${ext}
+         OR url ~* ${fmt}
     `,
   );
   check("cero señales con enlace PDF en toda la base", firstCount(rows) === 0, `hay ${firstCount(rows)}`);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Fase 3: X fuera, liked_items -> signals
+// ---------------------------------------------------------------------------
+
+/** Tablas que la migración `_signals` borró o renombró: no pueden seguir existiendo. */
+const GONE_TABLES = ["x_auth_tokens", "ingestion_cursor", "liked_items", "liked_item_custom_fields"];
+
+/** `true` si el error es una violación de unique (Prisma P2002 o el 23505 de Postgres). */
+function isUniqueViolation(error: unknown): boolean {
+  const e = error as { code?: unknown; message?: unknown; meta?: unknown } | null;
+  const text = `${String(e?.code ?? "")} ${String(e?.message ?? "")} ${JSON.stringify(e?.meta ?? "")}`;
+  return /P2002|23505|unique/i.test(text);
+}
+
+/** 8a. Lo que la migración borró ya no existe, ni con otro nombre. */
+async function checkLegacyGone(): Promise<void> {
+  const tables = await prisma.$queryRaw<Array<{ tablename: string }>>`
+    SELECT tablename FROM pg_tables WHERE schemaname = 'public'
+  `;
+  const still = GONE_TABLES.filter((t) => tables.some((x) => x.tablename === t));
+  check(
+    "no existen x_auth_tokens, ingestion_cursor, liked_items ni liked_item_custom_fields",
+    still.length === 0,
+    `siguen: ${still.join(", ")}`,
+  );
+
+  // Patrones como PARÁMETRO: dentro del template literal `\_` se cocinaría a `_`,
+  // que en LIKE es un comodín.
+  const legacyPrefix = String.raw`liked\_item%`;
+  const oldNames = await prisma.$queryRaw<Array<{ name: string }>>`
+    SELECT relname::text AS name FROM pg_class
+    WHERE relnamespace = 'public'::regnamespace AND relname LIKE ${legacyPrefix}
+    UNION ALL
+    SELECT conname::text FROM pg_constraint
+    WHERE connamespace = 'public'::regnamespace AND conname LIKE ${legacyPrefix}
+  `;
+  check(
+    "ningún índice ni constraint conserva el prefijo liked_item (los nombres son los de Prisma)",
+    oldNames.length === 0,
+    oldNames.map((r) => r.name).join(", "),
+  );
+
+  const xPrefix = String.raw`x\_%`;
+  const xCols = await prisma.$queryRaw<Array<{ column_name: string }>>`
+    SELECT column_name::text AS column_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'user_quotas' AND column_name LIKE ${xPrefix}
+  `;
+  check(
+    "user_quotas no tiene columnas de cuota de X",
+    xCols.length === 0,
+    xCols.map((c) => c.column_name).join(", "),
+  );
+
+  const flag = await prisma.platformFlag.count({ where: { key: "x_credits_depleted" } });
+  check("platform_flags no tiene el flag x_credits_depleted", flag === 0, `hay ${flag}`);
+}
+
+/** 8b. RLS ENABLE + FORCE y las dos políticas en las tablas renombradas. */
+async function checkRenamedTablesRls(): Promise<void> {
+  const rows = await prisma.$queryRaw<
+    Array<{ relname: string; rls: boolean; forced: boolean }>
+  >`
+    SELECT relname::text AS relname, relrowsecurity AS rls, relforcerowsecurity AS forced
+    FROM pg_class
+    WHERE relnamespace = 'public'::regnamespace AND relname IN ('signals', 'signal_custom_fields')
+  `;
+  const policies = await prisma.$queryRaw<
+    Array<{ tablename: string; policyname: string; roles: string; qual: string | null }>
+  >`
+    SELECT tablename, policyname, roles::text AS roles, qual FROM pg_policies
+    WHERE schemaname = 'public' AND tablename IN ('signals', 'signal_custom_fields')
+  `;
+  for (const t of ["signals", "signal_custom_fields"]) {
+    const row = rows.find((r) => r.relname === t);
+    check(`${t} existe con ROW LEVEL SECURITY ENABLE + FORCE`, !!row?.rls && !!row?.forced, JSON.stringify(row ?? null));
+    const mine = policies.filter((p) => p.tablename === t);
+    check(
+      `${t} tiene tenant_isolation (owner_id vs app.owner_id) y platform_bypass TO ${PLATFORM_ROLE}`,
+      mine.some(
+        (p) =>
+          p.policyname === "tenant_isolation" &&
+          (p.qual ?? "").includes("owner_id") &&
+          (p.qual ?? "").includes("app.owner_id"),
+      ) && mine.some((p) => p.policyname === "platform_bypass" && p.roles === `{${PLATFORM_ROLE}}`),
+      JSON.stringify(mine.map((p) => `${p.policyname}:${p.roles}`)),
+    );
+  }
+}
+
+/**
+ * 8c. La identidad de la señal es (owner_id, url). La misma URL dos veces en una
+ * organización choca por unique; en otra organización entra (el unique es por
+ * banco, no global: uno global filtraría existencia entre tenants).
+ */
+async function checkUrlIdentity(A: string, B: string): Promise<void> {
+  const idx = await prisma.$queryRaw<Array<{ indexdef: string }>>`
+    SELECT indexdef FROM pg_indexes
+    WHERE schemaname = 'public' AND tablename = 'signals' AND indexname = 'signals_owner_id_url_key'
+  `;
+  const def = idx[0]?.indexdef ?? "";
+  check(
+    "existe el UNIQUE signals_owner_id_url_key sobre (owner_id, url)",
+    /UNIQUE/i.test(def) && /\(owner_id, url\)/.test(def),
+    def || "no existe",
+  );
+
+  const url = `https://example.test/qa-tenant/misma-url/${randomUUID()}`;
+  const mk = (owner: string) =>
+    withOwner(owner, (tx) =>
+      tx.signal.create({
+        data: { ownerId: owner, url, domain: "example.test", source: "single" },
+        select: { id: true },
+      }),
+    );
+
+  await mk(A);
+  let dupError: unknown = null;
+  try {
+    await mk(A);
+  } catch (error) {
+    dupError = error;
+  }
+  check(
+    "la misma URL dos veces en la misma org falla por unique (owner_id, url)",
+    dupError !== null && isUniqueViolation(dupError),
+    dupError ? String((dupError as Error).message ?? dupError) : "se aceptó el duplicado",
+  );
+
+  let otherOrgError: unknown = null;
+  try {
+    await mk(B);
+  } catch (error) {
+    otherOrgError = error;
+  }
+  check(
+    "la misma URL en OTRA org entra sin problema (el unique es por banco)",
+    otherOrgError === null,
+    String(otherOrgError),
+  );
+
+  // Se borran para que los conteos por banco de las secciones siguientes no cambien.
+  await withOwner(A, (tx) => tx.signal.deleteMany({ where: { url } }));
+  await withOwner(B, (tx) => tx.signal.deleteMany({ where: { url } }));
+}
+
+/** 8d. added_by_user_id -> users(id) ON DELETE SET NULL (atribución, no propiedad). */
+async function checkAddedByFk(): Promise<void> {
+  const rows = await prisma.$queryRaw<Array<{ ref: string; del: string; cols: string }>>`
+    SELECT c.confrelid::regclass::text AS ref,
+           c.confdeltype::text AS del,
+           (SELECT string_agg(a.attname::text, ',')
+              FROM pg_attribute a
+             WHERE a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)) AS cols
+    FROM pg_constraint c
+    WHERE c.contype = 'f' AND c.conname = 'signals_added_by_user_id_fkey'
+      AND c.conrelid = 'public.signals'::regclass
+  `;
+  const fk = rows[0];
+  check(
+    "signals_added_by_user_id_fkey -> users(id) ON DELETE SET NULL",
+    fk?.ref === "users" && fk?.del === "n" && fk?.cols === "added_by_user_id",
+    JSON.stringify(fk ?? null),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -867,7 +1029,10 @@ async function main() {
 
     const itemsA = await seedFullBank(A, "a");
     const itemsB = await seedFullBank(B, "b");
-    check("cada tenant pudo llenar sus 16 tablas dentro de withOwner", itemsA.length === 2 && itemsB.length === 2);
+    check(
+      `cada tenant pudo llenar sus ${TENANT_ENTRIES.length} tablas dentro de withOwner`,
+      itemsA.length === 2 && itemsB.length === 2,
+    );
 
     // ── 0. createOrganization deja el banco listo ──────────────────────────
     section("createOrganization");
@@ -893,9 +1058,9 @@ async function main() {
     await checkRlsPerTable(B, A, "B");
     await checkNoContext();
 
-    // ── 2. liked_items: las pruebas clásicas ───────────────────────────────
-    section("liked_items: lectura y escritura cruzada");
-    const seenByA = await withOwner(A, (tx) => tx.likedItem.findMany({ select: { id: true } }));
+    // ── 2. signals: las pruebas clásicas ───────────────────────────────────
+    section("signals: lectura y escritura cruzada");
+    const seenByA = await withOwner(A, (tx) => tx.signal.findMany({ select: { id: true } }));
     check(
       "withOwner(A).findMany devuelve exactamente las señales de A",
       seenByA.length === itemsA.length && seenByA.every((r) => itemsA.includes(r.id)),
@@ -903,11 +1068,11 @@ async function main() {
     );
 
     const crossRead = await withOwner(A, (tx) =>
-      tx.likedItem.findFirst({ where: { id: itemsB[0] }, select: { id: true } }),
+      tx.signal.findFirst({ where: { id: itemsB[0] }, select: { id: true } }),
     );
     check("withOwner(A) no puede leer la señal de B ni pidiéndola por id", crossRead === null);
 
-    const crossReadTenantClient = await tenantClient(A).likedItem.findUnique({
+    const crossReadTenantClient = await tenantClient(A).signal.findUnique({
       where: { id: itemsB[0] },
       select: { id: true },
     });
@@ -917,21 +1082,20 @@ async function main() {
     );
 
     const crossUpdate = await withOwner(A, (tx) =>
-      tx.likedItem.updateMany({ where: { id: itemsB[0] }, data: { tldr: "intruso" } }),
+      tx.signal.updateMany({ where: { id: itemsB[0] }, data: { tldr: "intruso" } }),
     );
     check("withOwner(A) update de la señal de B afecta 0 filas", crossUpdate.count === 0, `afectó ${crossUpdate.count}`);
 
     let insertRejected = false;
     try {
       await withOwner(A, (tx) =>
-        tx.likedItem.create({
+        tx.signal.create({
           data: {
             ownerId: B,
-            tweetId: `qa-tenant:intruso:${randomUUID()}`,
-            authorHandle: "qa_intruso",
-            tweetText: "señal plantada",
-            tweetUrl: "https://example.test/intruso",
-            likedAt: new Date(),
+            url: `https://example.test/qa-tenant/intruso/${randomUUID()}`,
+            domain: "example.test",
+            source: "single",
+            notes: "señal plantada",
           },
         }),
       );
@@ -949,7 +1113,7 @@ async function main() {
     check("withOwner(A) no puede cargarle un usage_event a B (WITH CHECK, ahora por owner_id)", usageRejected);
 
     const total = await withPlatformBypass((tx) =>
-      tx.likedItem.count({ where: { ownerId: { in: [A, B] } } }),
+      tx.signal.count({ where: { ownerId: { in: [A, B] } } }),
     );
     check(
       "withPlatformBypass ve las señales de ambos tenants",
@@ -965,6 +1129,13 @@ async function main() {
     await checkPlatformSeesAll(A, B);
     section("Señales con PDF");
     await checkNoPdfSignals();
+
+    // ── 8. Fase 3 (migración _signals) ─────────────────────────────────────
+    section("Fase 3: X fuera, liked_items -> signals");
+    await checkLegacyGone();
+    await checkRenamedTablesRls();
+    await checkUrlIdentity(A, B);
+    await checkAddedByFk();
 
     // ── 3. Membresía: persona -> organización ──────────────────────────────
     section("Membresía");
@@ -983,10 +1154,10 @@ async function main() {
 
     if (resAdminA.kind === "one" && resMemberA.kind === "one") {
       const bankAdmin = await withOwner(resAdminA.orgId, (tx) =>
-        tx.likedItem.findMany({ select: { id: true }, orderBy: { id: "asc" } }),
+        tx.signal.findMany({ select: { id: true }, orderBy: { id: "asc" } }),
       );
       const bankMember = await withOwner(resMemberA.orgId, (tx) =>
-        tx.likedItem.findMany({ select: { id: true }, orderBy: { id: "asc" } }),
+        tx.signal.findMany({ select: { id: true }, orderBy: { id: "asc" } }),
       );
       check(
         "las dos personas de A ven el MISMO banco (mismas señales)",
@@ -1071,7 +1242,7 @@ async function main() {
     const xBefore = await bankCounts(orgX.orgId);
     const aBefore = await bankCounts(A);
     check(
-      "el banco de X tiene filas en las 16 tablas antes de borrarla",
+      `el banco de X tiene filas en las ${TENANT_ENTRIES.length} tablas antes de borrarla`,
       Object.values(xBefore).every((n) => n >= 1),
       JSON.stringify(xBefore),
     );
@@ -1081,7 +1252,7 @@ async function main() {
     const xAfter = await bankCounts(orgX.orgId);
     const aAfter = await bankCounts(A);
     check(
-      "borrar la org X se lleva su banco entero (0 filas en las 16 tablas)",
+      `borrar la org X se lleva su banco entero (0 filas en las ${TENANT_ENTRIES.length} tablas)`,
       Object.values(xAfter).every((n) => n === 0),
       JSON.stringify(xAfter),
     );

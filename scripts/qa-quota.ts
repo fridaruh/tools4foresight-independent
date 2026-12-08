@@ -4,7 +4,7 @@
  *   npm run qa:quota
  *
  * Crea una organización de prueba (el tenant; su cuota es por organización, no
- * por persona), le fija xPagesPerDay=2 y comprueba que
+ * por persona), le fija analyzeItemsPerDay=2 y comprueba que
  * `reserveQuota` es atómica y respeta el límite: dos reservas pasan, la
  * tercera no. Después fuerza `windowResetAt` al pasado y confirma que el
  * reset diario deja cupo de nuevo. Por último comprueba que `recordUsage`
@@ -33,29 +33,29 @@ async function main() {
   const fx = new QaFixtures("quota");
 
   try {
-    // createOrganization siembra el UserQuota default (xPagesPerDay=2 de fábrica,
+    // createOrganization siembra el UserQuota default (analyzeItemsPerDay=150 de fábrica,
     // pero lo fijamos explícito abajo para que el test no dependa de ese default).
     const { orgId: ownerId, adminUserId } = await fx.createOrg("quota");
 
     await withPlatformBypass((tx) =>
-      tx.userQuota.update({ where: { ownerId }, data: { xPagesPerDay: 2 } }),
+      tx.userQuota.update({ where: { ownerId }, data: { analyzeItemsPerDay: 2 } }),
     );
 
-    const r1 = await withOwner(ownerId, (tx) => reserveQuota(tx, ownerId, "x_pages", 1));
-    const r2 = await withOwner(ownerId, (tx) => reserveQuota(tx, ownerId, "x_pages", 1));
-    const r3 = await withOwner(ownerId, (tx) => reserveQuota(tx, ownerId, "x_pages", 1));
+    const r1 = await withOwner(ownerId, (tx) => reserveQuota(tx, ownerId, "analyze_items", 1));
+    const r2 = await withOwner(ownerId, (tx) => reserveQuota(tx, ownerId, "analyze_items", 1));
+    const r3 = await withOwner(ownerId, (tx) => reserveQuota(tx, ownerId, "analyze_items", 1));
 
     check("reserva 1/2 devuelve true", r1 === true, `devolvió ${r1}`);
     check("reserva 2/2 devuelve true", r2 === true, `devolvió ${r2}`);
     check("reserva 3 (sin cupo) devuelve false", r3 === false, `devolvió ${r3}`);
 
     const usedBeforeReset = await withOwner(ownerId, (tx) =>
-      tx.userQuota.findUnique({ where: { ownerId }, select: { xPagesUsedToday: true } }),
+      tx.userQuota.findUnique({ where: { ownerId }, select: { analyzeUsedToday: true } }),
     );
     check(
       "el contador quedó en 2 tras las dos reservas exitosas",
-      usedBeforeReset?.xPagesUsedToday === 2,
-      `es ${usedBeforeReset?.xPagesUsedToday}`,
+      usedBeforeReset?.analyzeUsedToday === 2,
+      `es ${usedBeforeReset?.analyzeUsedToday}`,
     );
 
     // Forzamos la ventana al pasado: la siguiente reserva debe resetear los
@@ -67,26 +67,26 @@ async function main() {
       }),
     );
 
-    const r4 = await withOwner(ownerId, (tx) => reserveQuota(tx, ownerId, "x_pages", 1));
+    const r4 = await withOwner(ownerId, (tx) => reserveQuota(tx, ownerId, "analyze_items", 1));
     check("tras vencer la ventana, la 4ª reserva devuelve true", r4 === true, `devolvió ${r4}`);
 
     const quotaAfterReset = await withOwner(ownerId, (tx) =>
       tx.userQuota.findUnique({ where: { ownerId } }),
     );
     check(
-      "el reset dejó x_pages_used_today en 1 (solo la reserva que se acaba de hacer)",
-      quotaAfterReset?.xPagesUsedToday === 1,
-      `es ${quotaAfterReset?.xPagesUsedToday}`,
+      "el reset dejó analyze_used_today en 1 (solo la reserva que se acaba de hacer)",
+      quotaAfterReset?.analyzeUsedToday === 1,
+      `es ${quotaAfterReset?.analyzeUsedToday}`,
     );
     check(
       "windowResetAt quedó en el futuro tras el reset",
       (quotaAfterReset?.windowResetAt.getTime() ?? 0) > Date.now(),
     );
 
-    await withOwner(ownerId, (tx) => recordUsage(tx, ownerId, "x_page", 1));
+    await withOwner(ownerId, (tx) => recordUsage(tx, ownerId, "fetch", 1));
     const events = await withOwner(ownerId, (tx) => tx.usageEvent.findMany({ where: { ownerId } }));
     check("recordUsage insertó un UsageEvent", events.length === 1, `hay ${events.length}`);
-    check("el UsageEvent quedó con kind=x_page y units=1", events[0]?.kind === "x_page" && events[0]?.units === 1);
+    check("el UsageEvent quedó con kind=fetch y units=1", events[0]?.kind === "fetch" && events[0]?.units === 1);
     check(
       "el UsageEvent es de la organización, no de la persona",
       events[0]?.ownerId === ownerId && ownerId !== adminUserId,
@@ -102,18 +102,18 @@ async function main() {
     const memberOwner = resolved.kind === "one" ? resolved.orgId : "";
     check("el miembro resuelve la misma org que la admin", memberOwner === ownerId, JSON.stringify(resolved));
     const before = await withOwner(ownerId, (tx) =>
-      tx.userQuota.findUnique({ where: { ownerId }, select: { xPagesUsedToday: true } }),
+      tx.userQuota.findUnique({ where: { ownerId }, select: { analyzeUsedToday: true } }),
     );
     if (memberOwner) {
-      await withOwner(memberOwner, (tx) => reserveQuota(tx, memberOwner, "x_pages", 1));
+      await withOwner(memberOwner, (tx) => reserveQuota(tx, memberOwner, "analyze_items", 1));
     }
     const after = await withOwner(ownerId, (tx) =>
-      tx.userQuota.findUnique({ where: { ownerId }, select: { xPagesUsedToday: true } }),
+      tx.userQuota.findUnique({ where: { ownerId }, select: { analyzeUsedToday: true } }),
     );
     check(
       "la reserva del miembro gasta el mismo cupo de la org",
-      (after?.xPagesUsedToday ?? -1) === (before?.xPagesUsedToday ?? -99) + 1,
-      `antes ${before?.xPagesUsedToday}, después ${after?.xPagesUsedToday}`,
+      (after?.analyzeUsedToday ?? -1) === (before?.analyzeUsedToday ?? -99) + 1,
+      `antes ${before?.analyzeUsedToday}, después ${after?.analyzeUsedToday}`,
     );
   } finally {
     await fx.cleanup();

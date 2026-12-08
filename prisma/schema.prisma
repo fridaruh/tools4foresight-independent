@@ -1,7 +1,7 @@
 // Prisma schema para tools4foresight (multi-tenant).
 //
 // Regla no negociable (PLAN §1): TODA tabla del pipeline lleva `owner_id`
-// (o `user_id` en las dos tablas legadas de X) y TODO query lo filtra,
+// y TODO query lo filtra,
 // incluido cada $queryRaw/$executeRaw. La segunda barrera es RLS en Postgres
 // (migración `_rls`): las políticas leen `current_setting('app.owner_id')`, que
 // se fija con `withOwner()` de src/lib/tenant-db.ts dentro de una transacción.
@@ -46,6 +46,10 @@ model User {
   // A qué organización(es) pertenece. Borrar la persona borra su membresía, NO el
   // banco: el banco es de la organización.
   memberships Membership[]
+  // Señales que esta persona agregó al banco de su organización. Solo atribución:
+  // borrar la persona deja la señal con `added_by_user_id = NULL` (el banco es de
+  // la organización, no de quien cargó el enlace).
+  addedSignals Signal[] @relation("SignalAddedBy")
 
   @@map("users")
 }
@@ -78,14 +82,12 @@ model Organization {
   memberships Membership[]
 
   // Tenant: todo lo de abajo muere con la organización (borrar org = borrar banco).
-  xAuthToken            XAuthToken?
-  ingestionCursor       IngestionCursor?
   quota                 UserQuota?
   usageEvents           UsageEvent[]
   categories            Category[]
   jobRuns               JobRun[]
-  likedItems            LikedItem[]
-  likedItemCustomFields LikedItemCustomField[]
+  signals               Signal[]
+  signalCustomFields    SignalCustomField[]
   customFieldDefs       CustomFieldDefinition[]
   semanticLinks         SemanticLink[]
   semanticClusters      SemanticCluster[]
@@ -235,11 +237,7 @@ model ApiKey {
 // columna de dueño ya es `owner_id` = id de organización.
 model UserQuota {
   ownerId            String    @id @map("owner_id")
-  xPagesPerDay       Int       @default(2) @map("x_pages_per_day")
-  xBackfillPages     Int       @default(3) @map("x_backfill_pages")
-  xBackfillMonths    Int       @default(3) @map("x_backfill_months")
   analyzeItemsPerDay Int       @default(150) @map("analyze_items_per_day")
-  xPagesUsedToday    Int       @default(0) @map("x_pages_used_today")
   analyzeUsedToday   Int       @default(0) @map("analyze_used_today")
   windowResetAt      DateTime  @default(now()) @map("window_reset_at")
   pipelineEnabled    Boolean   @default(true) @map("pipeline_enabled")
@@ -264,7 +262,8 @@ model UserQuota {
 model UsageEvent {
   id        String   @id @default(uuid())
   ownerId   String   @map("owner_id")
-  // x_page | ollama_call | openai_embed | fetch
+  // ollama_call | openai_embed | fetch | x_page (legado: filas históricas de la
+  // ingesta de X, que ya no existe; se conservan para el panel de consumo)
   kind      String
   units     Int
   tokensIn  Int?     @map("tokens_in")
@@ -272,10 +271,10 @@ model UsageEvent {
   createdAt DateTime @default(now()) @map("created_at")
 
   // Telemetría (Fase 2). Todo nullable salvo `status`, para no romper filas viejas.
-  // ollama | openai | anthropic | typesafe | x | fetch
+  // ollama | openai | anthropic | typesafe | fetch | jina | x (legado, solo históricos)
   provider         String? @map("provider")
   model            String? @map("model")
-  // categorize | pestel | analyze | impact | tags | embed | cluster_naming | horizon | jev | other
+  // categorize | pestel | analyze | impact | tags | embed | cluster_naming | horizon | jev | fetch | other
   operation        String? @map("operation")
   // Sin FK: el evento sobrevive al borrado de la señal / de la corrida.
   signalId         String? @map("signal_id")
@@ -298,7 +297,8 @@ model UsageEvent {
 model JobRun {
   id         String    @id @default(uuid())
   ownerId    String    @map("owner_id")
-  // ingest | fetch | categorize | analyze | embed | graph
+  // fetch | categorize | analyze | embed | graph | tags (filas viejas pueden
+  // decir `ingest`: la ingesta de X ya no existe)
   job        String
   // queued | running | ok | error | budget
   status     String    @default("queued")
@@ -316,7 +316,9 @@ model JobRun {
 }
 
 // Flags globales de la plataforma (NO es tabla de tenant, no lleva RLS).
-// Hoy: "x_credits_depleted" -> la X App compartida se quedó sin créditos.
+// Hoy no hay ninguno en uso: el único que existía (`x_credits_depleted`) se fue
+// con la ingesta de X (migración `_signals`). La tabla se conserva como
+// infraestructura para el próximo flag global.
 model PlatformFlag {
   key       String   @id
   value     String
@@ -333,66 +335,6 @@ model RateLimit {
   windowStart DateTime @map("window_start")
 
   @@map("rate_limits")
-}
-
-// --- Tenant: conexión con X ---
-//
-// LEGADO (se elimina en la Fase 3). Estas dos tablas conservan la columna
-// `user_id` por no invertir en ellas, pero desde la Fase 1 de Organizaciones su
-// valor es el ID DE LA ORGANIZACIÓN (FK a `organizations`), igual que `owner_id` en
-// el resto: la política de RLS la compara contra `app.owner_id`.
-
-model XAuthToken {
-  id           String   @id @default(uuid())
-  userId       String   @unique @map("user_id")
-  xUserId      String   @map("x_user_id")
-  // @handle de la cuenta conectada (sin arroba), leído de /2/users/me en el
-  // callback (PLAN 4.2): xUserId es el ID numérico y no se puede mostrar tal
-  // cual en /conexion. Null en tokens creados antes de esta columna hasta la
-  // próxima reconexión.
-  xUsername    String?  @map("x_username")
-  accessToken  String   @map("access_token") // cifrado a nivel de aplicación
-  refreshToken String   @map("refresh_token") // cifrado a nivel de aplicación
-  expiresAt    DateTime @map("expires_at")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
-
-  /// Legado: `userId` guarda el id de la ORGANIZACIÓN (ver arriba).
-  owner Organization @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  // Sin unique global sobre xUserId: la validación "esa cuenta de X ya está
-  // conectada a otro usuario" se hace en el callback (Fase 2.1), porque con RLS
-  // un unique global filtraría existencia entre tenants.
-  @@index([xUserId])
-  @@map("x_auth_tokens")
-}
-
-model IngestionCursor {
-  id                    String    @id @default(uuid())
-  userId                String    @unique @map("user_id")
-  lastTweetId           String?   @map("last_tweet_id")
-  lastRunAt             DateTime? @map("last_run_at")
-  // Estado de la última corrida, para que la UI pueda avisar cosas como
-  // "necesitas recargar créditos en X" sin volver a correr el job.
-  lastStatus            String    @default("idle") @map("last_status") // idle | ok | error_credits_depleted | error
-  lastError             String?   @map("last_error")
-  // Si X respondió 429, hasta cuándo hay que dejar de pedirle (Fase 2.3).
-  retryAfter            DateTime? @map("retry_after")
-  // Backfill en progreso: pagination_token para retomar donde se quedó y el
-  // tweet_id más reciente visto en este ciclo (se fija como last_tweet_id solo
-  // cuando el ciclo termina de verdad).
-  resumePaginationToken String?   @map("resume_pagination_token")
-  pendingNewestTweetId  String?   @map("pending_newest_tweet_id")
-  // Extremos del orden de likes ya asignados (rank más alto = like más reciente).
-  maxLikeRank           Int?      @map("max_like_rank")
-  minLikeRank           Int?      @map("min_like_rank")
-  backfillReachedWindow Boolean   @default(false) @map("backfill_reached_window")
-  updatedAt             DateTime  @updatedAt @map("updated_at")
-
-  /// Legado: `userId` guarda el id de la ORGANIZACIÓN (ver arriba).
-  owner Organization @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@map("ingestion_cursor")
 }
 
 // --- Tenant: catálogo de categorías ---
@@ -421,44 +363,51 @@ model Category {
 
 // --- Tenant: el pipeline ---
 
-model LikedItem {
+// Una SEÑAL: un enlace curado que la organización guardó como indicio de futuro.
+//
+// Desde la Fase 3 la única forma de entrar al banco es pegar un enlace (uno, una
+// lista o un CSV). La identidad de la señal es su URL canónica DENTRO de la
+// organización: `@@unique([ownerId, url])`. No hay ingesta de X ni campos de
+// tweet (migración `20261208020000_signals`, que renombró `liked_items` ->
+// `signals`).
+//
+// Las fechas de la señal, sin ambigüedad:
+//   addedAt            -> EXACTA: cuándo entró al banco (o la fecha que traía el CSV).
+//                         Es sobre lo que ordena y filtra la UI, y la base de la
+//                         vitalidad. Ya no hay estimación ni `~`.
+//   articlePublishedAt -> fecha del artículo según su metadata (og/article). Puede faltar.
+//   publishedAt        -> cuándo la curadora la PUBLICÓ en el banco (publishStatus).
+//                         Nada que ver con el artículo: el nombre es histórico.
+model Signal {
   id      String @id @default(uuid())
   ownerId String @map("owner_id")
 
-  // De donde salió el item:
-  //   x_like -> lo trajo la ingesta de likes de X
-  //   manual -> el usuario pegó el enlace a mano en la pantalla de enriquecimiento
-  // Un item manual no tiene tweet detrás pero ocupa las mismas columnas: `tweetId`
-  // lleva un id sintético (manual:<uuid>), `tweetUrl`/`tweetText` la URL y
-  // `authorHandle` el dominio.
-  source String @default("x_like")
+  /// URL canónica. Identidad de la señal dentro de la organización.
+  url    String
+  /// Host sin `www.` (theverge.com). Derivado de `url`.
+  domain String
 
-  tweetId      String   @map("tweet_id")
-  authorHandle String   @map("author_handle")
-  authorName   String?  @map("author_name")
-  tweetText    String   @map("tweet_text")
-  tweetUrl     String   @map("tweet_url")
-  mediaUrls    String[] @default([]) @map("media_urls")
-
-  // --- Las tres fechas del item ---
-  //   tweetCreatedAt -> exacto, derivado del snowflake ID del tweet
-  //   detectedAt     -> exacto, el momento del polling que lo trajo
-  //   likedAt        -> ESTIMACIÓN acotada entre ambos; es sobre lo que filtra la UI
-  tweetCreatedAt DateTime? @map("tweet_created_at")
-  detectedAt     DateTime? @map("detected_at")
-  likedAt        DateTime  @map("liked_at")
-  likedAtSource  String    @default("tweet_date") @map("liked_at_source")
-  // Posición en el orden de likes del tenant (más alto = like más reciente).
-  likeRank       Int?      @map("like_rank")
-
-  // contenido enlazado (nullable: no todo tweet tiene link externo)
-  contentUrl         String?   @map("content_url")
-  contentTitle       String?   @map("content_title")
-  contentDescription String?   @map("content_description")
-  contentImageUrl    String?   @map("content_image_url")
-  contentPublishedAt DateTime? @map("content_published_at")
+  // Metadata del artículo (la llena el job de fetch). Antes content_title,
+  // content_description, content_image_url, content_published_at.
+  title              String?
+  description        String?
+  imageUrl           String?   @map("image_url")
+  articlePublishedAt DateTime? @map("article_published_at")
+  /// Texto principal extraído del artículo (~8k caracteres). Lo llena la librería
+  /// de contenido (src/lib/content). NULL hasta entonces.
+  bodyText           String?   @map("body_text")
   fetchedAt          DateTime? @map("fetched_at")
-  fetchStatus        String    @default("pending") @map("fetch_status") // pending | success | failed | not_applicable
+  fetchStatus        String    @default("pending") @map("fetch_status") // pending | success | failed (not_applicable: solo histórico de X)
+
+  /// Cuándo entró al banco. Exacta (no estimada), con zona horaria.
+  addedAt       DateTime @default(now()) @map("added_at") @db.Timestamptz(3)
+  /// Persona que la agregó. NULL en señales migradas o si la persona se borró.
+  addedByUserId String?  @map("added_by_user_id")
+  addedBy       User?    @relation("SignalAddedBy", fields: [addedByUserId], references: [id], onDelete: SetNull)
+  /// single | list | csv: por qué camino entró (uno suelto, lista pegada, CSV).
+  source        String
+  /// Nota libre de quien la agregó (o la columna de notas del CSV).
+  notes         String?
 
   // categorización (contra el catálogo del tenant)
   category           String?
@@ -497,6 +446,7 @@ model LikedItem {
   enrichDiscarded Boolean @default(false) @map("enrich_discarded")
 
   // pending -> sin revisar. published -> entra al grafo y a los horizontes.
+  // `publishedAt` es la fecha de ESA publicación, no la del artículo (ver arriba).
   publishStatus String    @default("pending") @map("publish_status")
   publishedAt   DateTime? @map("published_at")
 
@@ -517,30 +467,31 @@ model LikedItem {
   clusterId String?          @map("cluster_id")
   cluster   SemanticCluster? @relation(fields: [ownerId, clusterId], references: [ownerId, id], onDelete: SetNull)
 
-  // Vitalidad de la señal: 0.5^(días desde likedAt/30), reanimada por vecinas
+  // Vitalidad de la señal: 0.5^(días desde addedAt/30), reanimada por vecinas
   // recientes. Vida media 30 días (decisión de Frida).
   vitality   Float?
   vitalityAt DateTime? @map("vitality_at")
 
-  owner        Organization           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  customFields LikedItemCustomField[]
-  linksAsA     SemanticLink[]         @relation("SemanticLinkA")
-  linksAsB     SemanticLink[]         @relation("SemanticLinkB")
+  owner        Organization        @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  customFields SignalCustomField[]
+  linksAsA     SemanticLink[]      @relation("SemanticLinkA")
+  linksAsB     SemanticLink[]      @relation("SemanticLinkB")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  // Destino de las FKs compuestas por dueño (semantic_links, liked_item_custom_fields):
+  // Destino de las FKs compuestas por dueño (semantic_links, signal_custom_fields):
   // redundante como unicidad (id ya es PK), existe para que la FK exija "misma org".
   @@unique([ownerId, id])
-  @@unique([ownerId, tweetId])
-  @@index([ownerId, likedAt(sort: Desc)])
+  @@unique([ownerId, url])
+  @@index([ownerId, addedAt(sort: Desc)])
   @@index([ownerId, category])
   @@index([ownerId, fetchStatus])
   @@index([ownerId, enrichDiscarded])
   @@index([ownerId, publishStatus])
   @@index([clusterId])
-  @@map("liked_items")
+  @@index([addedByUserId])
+  @@map("signals")
 }
 
 // Arista del grafo semántico: similitud coseno entre dos señales publicadas DEL
@@ -554,8 +505,8 @@ model SemanticLink {
 
   owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   // FKs compuestas por dueño: las dos puntas son señales de la MISMA organización.
-  itemA LikedItem    @relation("SemanticLinkA", fields: [ownerId, itemAId], references: [ownerId, id], onDelete: Cascade)
-  itemB LikedItem    @relation("SemanticLinkB", fields: [ownerId, itemBId], references: [ownerId, id], onDelete: Cascade)
+  itemA Signal       @relation("SemanticLinkA", fields: [ownerId, itemAId], references: [ownerId, id], onDelete: Cascade)
+  itemB Signal       @relation("SemanticLinkB", fields: [ownerId, itemBId], references: [ownerId, id], onDelete: Cascade)
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -604,17 +555,17 @@ model SemanticCluster {
   // entero en cada corrida del grafo — no tiene linaje propio, a diferencia de
   // SemanticCluster.
   // FK compuesta (owner_id, macro_cluster_id), `ON DELETE SET NULL (macro_cluster_id)`
-  // en la base. Mismo aviso esperado de Prisma que `LikedItem.cluster`.
+  // en la base. Mismo aviso esperado de Prisma que `Signal.cluster`.
   macroClusterId String?       @map("macro_cluster_id")
   macroCluster   MacroCluster? @relation(fields: [ownerId, macroClusterId], references: [ownerId, id], onDelete: SetNull)
 
   owner     Organization           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  items     LikedItem[]
+  items     Signal[]
   snapshots GraphSnapshotCluster[]
 
   createdAt DateTime @default(now()) @map("created_at")
 
-  // Destino de las FKs compuestas por dueño (liked_items.cluster_id,
+  // Destino de las FKs compuestas por dueño (signals.cluster_id,
   // graph_snapshot_clusters.cluster_id). Redundante como unicidad (id ya es PK);
   // existe para que una FK pueda exigir "mismo owner_id".
   @@unique([ownerId, id])
@@ -711,7 +662,7 @@ model GraphSnapshotMember {
   // `itemId` y `clusterId` NO llevan FK, a propósito: un snapshot es una FOTO
   // histórica (la serie temporal de /horizontes y de la API pública). Si una señal
   // se borra después, su fila aquí se conserva — el endpoint de snapshots ya cruza
-  // contra `liked_items` cuando necesita saber si la señal existe hoy. Una FK con
+  // contra `signals` cuando necesita saber si la señal existe hoy. Una FK con
   // CASCADE reescribiría la historia; una con SET NULL rompería la PK. Lo que sí
   // se garantiza: la fila es del mismo dueño que su snapshot (FK compuesta).
   @@id([snapshotId, itemId])
@@ -733,22 +684,22 @@ model CustomFieldDefinition {
   @@map("custom_field_definitions")
 }
 
-// Valor de una columna extra en un item. Lleva `ownerId` propio (denormalizado
-// desde liked_items) para que la política de RLS no tenga que hacer un join.
-model LikedItemCustomField {
-  id          String    @id @default(uuid())
-  ownerId     String    @map("owner_id")
-  likedItemId String    @map("liked_item_id")
-  likedItem   LikedItem @relation(fields: [ownerId, likedItemId], references: [ownerId, id], onDelete: Cascade)
-  fieldKey    String    @map("field_key")
-  fieldValue  String?   @map("field_value")
-  createdAt   DateTime  @default(now()) @map("created_at")
+// Valor de una columna extra en una señal. Lleva `ownerId` propio (denormalizado
+// desde signals) para que la política de RLS no tenga que hacer un join.
+model SignalCustomField {
+  id         String   @id @default(uuid())
+  ownerId    String   @map("owner_id")
+  signalId   String   @map("signal_id")
+  signal     Signal   @relation(fields: [ownerId, signalId], references: [ownerId, id], onDelete: Cascade)
+  fieldKey   String   @map("field_key")
+  fieldValue String?  @map("field_value")
+  createdAt  DateTime @default(now()) @map("created_at")
 
   owner Organization @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
-  @@unique([likedItemId, fieldKey])
+  @@unique([signalId, fieldKey])
   @@index([ownerId])
-  @@map("liked_item_custom_fields")
+  @@map("signal_custom_fields")
 }
 
 // Overrides de los system prompts del análisis, por tenant. Si no hay fila para

@@ -5,7 +5,6 @@ import {
   externalBlock,
   externalInline,
   formatDate,
-  formatEstimatedDate,
   formatHorizonLabel,
   formatThemeStatus,
   formatVitality,
@@ -21,20 +20,17 @@ function formatThemeLine(theme: SignalSummaryDTO['theme']): string {
 /** Ficha corta de una señal: para listados y para el lado "señal" de un vecino. */
 export function formatSignalSummary(signal: SignalSummaryDTO): string {
   const lines: string[] = [];
-  // Título, autor y TL;DR son texto de un tercero (ver shared.ts): el título va
+  // Título, dominio y TL;DR son texto de un tercero (ver shared.ts): el título va
   // aplanado —está dentro de un encabezado— y el TL;DR, delimitado.
   lines.push(`### ${externalInline(signal.title)}`);
   lines.push('');
   lines.push(`- **id**: \`${signal.id}\``);
-  lines.push(
-    `- **Autor**: ${
-      signal.authorName
-        ? `${externalInline(signal.authorName)} (@${externalInline(signal.authorHandle)})`
-        : `@${externalInline(signal.authorHandle)}`
-    }`,
-  );
-  // ESTIMADA: siempre con virgulilla (§3.3 del contrato, glossary.ts:likedAt).
-  lines.push(`- **Guardado**: ${formatEstimatedDate(signal.likedAt)}`);
+  lines.push(`- **Fuente**: ${externalInline(signal.domain)}`);
+  // `addedAt` es EXACTA (cuándo entró al banco): sin virgulilla.
+  lines.push(`- **Agregada al banco**: ${formatDate(signal.addedAt)}`);
+  if (signal.articlePublishedAt) {
+    lines.push(`- **Publicación del artículo**: ${formatDate(signal.articlePublishedAt)}`);
+  }
   lines.push(`- **Categoría**: ${signal.category ?? 'sin clasificar'}`);
   if (signal.pestel.length > 0) lines.push(`- **PESTEL**: ${signal.pestel.join(', ')}`);
   lines.push(`- **Vitalidad**: ${formatVitality(signal.vitality)}`);
@@ -56,9 +52,30 @@ export function formatSignalSummary(signal: SignalSummaryDTO): string {
   return lines.join('\n');
 }
 
-/** Ficha completa: TL;DR + por qué importa + impacto + procedencia exacta del tweet. */
+const SOURCE_LABELS: Record<SignalDetailDTO['source'], string> = {
+  single: 'enlace agregado suelto',
+  list: 'enlace de una lista pegada',
+  csv: 'enlace de una carga CSV',
+};
+
+/** Ficha completa: TL;DR + descripción + nota + por qué importa + impacto + procedencia. */
 export function formatSignalDetail(signal: SignalDetailDTO): string {
   const lines = [formatSignalSummary(signal), ''];
+
+  if (signal.description) {
+    lines.push('**Descripción del artículo**');
+    lines.push('');
+    lines.push(externalBlock(signal.description));
+    lines.push('');
+  }
+  if (signal.notes) {
+    // La nota la escribió alguien de la organización, pero puede ser texto pegado
+    // de un tercero (p. ej. una columna de un CSV): se delimita igual.
+    lines.push('**Nota de quien la agregó**');
+    lines.push('');
+    lines.push(externalBlock(signal.notes));
+    lines.push('');
+  }
 
   if (signal.whyMatters) {
     lines.push('**Por qué importa**');
@@ -73,16 +90,10 @@ export function formatSignalDetail(signal: SignalDetailDTO): string {
     lines.push('');
   }
 
-  lines.push(`- **Fuente**: ${signal.source === 'x_like' ? 'like en X' : 'agregada a mano'}`);
-  // `tweetCreatedAt` es EXACTA (derivada del snowflake id): sin virgulilla, a
-  // diferencia de `likedAt`. `null` en señales `manual` (no hay tweet detrás).
-  if (signal.tweetCreatedAt) {
-    lines.push(`- **Tweet publicado**: ${formatDate(signal.tweetCreatedAt)}`);
-    lines.push(`- **Tweet**: ${signal.tweetUrl}`);
-  }
+  lines.push(`- **Cómo entró**: ${SOURCE_LABELS[signal.source] ?? signal.source}`);
   lines.push(`- **Vecinos semánticos**: ${signal.neighborCount}`);
-  // `publishedAt` es exacta (cuándo la persona dio la señal por revisada), no
-  // una estimación de like: sin virgulilla, igual que `tweetCreatedAt`.
+  // `publishedAt` es cuándo la persona dio la señal por revisada en el banco, no
+  // la fecha del artículo (esa es `articlePublishedAt`).
   if (signal.publishedAt) lines.push(`- **Revisada**: ${formatDate(signal.publishedAt)}`);
 
   return lines.join('\n');
@@ -122,7 +133,7 @@ export function formatNeighbors(data: readonly NeighborDTO[], meta: ApiMeta): st
       `- **id**: \`${neighbor.signal.id}\``,
       `- **Cercanía**: ${STRENGTH_LABELS_ES[neighbor.strength]}`,
       `- **Tema**: ${formatThemeLine(neighbor.signal.theme)}`,
-      `- **Guardado**: ${formatEstimatedDate(neighbor.signal.likedAt)}`,
+      `- **Agregada al banco**: ${formatDate(neighbor.signal.addedAt)}`,
     ];
     return lines.join('\n');
   });

@@ -27,8 +27,8 @@ export default function TerminosPage() {
         <section>
           <h2 className="section-heading mb-1 text-ink">2. Qué es el servicio</h2>
           <p>
-            tools4foresight da acceso a un banco curado de señales — contenido que la persona titular
-            marca como relevante en X (Twitter), junto con su análisis de impacto y contexto — a través
+            tools4foresight da acceso a un banco curado de señales — enlaces a contenido que la
+            organización titular guarda como relevante, junto con su análisis de impacto y contexto — a través
             de una suscripción de pago.
           </p>
         </section>
@@ -57,8 +57,8 @@ export default function TerminosPage() {
           <h2 className="section-heading mb-1 text-ink">5. Propiedad del contenido</h2>
           <p>
             El análisis, la categorización y las notas que acompañan cada señal son propiedad de
-            tools4foresight. Los enlaces a publicaciones originales de X apuntan a contenido de terceros
-            sobre el que no reclamamos derechos; su uso se rige por los términos de X Corp.
+            tools4foresight. Los enlaces a publicaciones originales apuntan a contenido de terceros sobre
+            el que no reclamamos derechos; su uso se rige por los términos de cada sitio.
           </p>
           <p className="mt-2">
             No está permitido redistribuir, revender o republicar el contenido del banco de señales fuera

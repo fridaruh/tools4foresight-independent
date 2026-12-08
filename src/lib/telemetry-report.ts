@@ -13,7 +13,7 @@
  *    `untariffed` (llamadas y tokens, desglosado por proveedor/modelo).
  *  - Señales procesadas = `count(distinct signal_id)` con al menos un evento ese
  *    mes (eventos sin signal_id no cuentan).
- *  - Señales publicadas en el mes = liked_items con `publish_status='published'`
+ *  - Señales publicadas en el mes = signals con `publish_status='published'`
  *    y `published_at` dentro del mes.
  *  - Señales descartadas = de las procesadas ese mes, las que HOY tienen
  *    `enrich_discarded = true` (el schema no tiene estado 'discarded' ni fecha de
@@ -271,15 +271,6 @@ export type OrgMonthReport = {
 
 const dayKey = (d: Date) => d.toISOString().slice(0, 10);
 
-function hostOf(url: string | null): string | null {
-  if (!url) return null;
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return null;
-  }
-}
-
 export async function getOrgMonth(orgId: string, month: string, now = new Date()): Promise<OrgMonthReport> {
   const { start, end } = parseMonth(month);
   // Tendencia: 30 días terminando hoy (mes en curso) o el último día del mes.
@@ -310,11 +301,11 @@ export async function getOrgMonth(orgId: string, month: string, now = new Date()
     const processedIds = processedRows.map((r) => r.signal_id);
 
     const org = await tx.organization.findUnique({ where: { id: orgId }, select: { name: true } });
-    const signalsPublished = await tx.likedItem.count({
+    const signalsPublished = await tx.signal.count({
       where: { ownerId: orgId, publishStatus: "published", publishedAt: { gte: start, lt: end } },
     });
     const processedItems = processedIds.length
-      ? await tx.likedItem.findMany({
+      ? await tx.signal.findMany({
           where: { ownerId: orgId, id: { in: processedIds } },
           select: { id: true, publishStatus: true, enrichDiscarded: true },
         })
@@ -360,9 +351,9 @@ export async function getOrgMonth(orgId: string, month: string, now = new Date()
       .sort((a, b) => b[1].cost - a[1].cost || b[1].calls - a[1].calls)
       .slice(0, 10);
     const topItems = top.length
-      ? await tx.likedItem.findMany({
+      ? await tx.signal.findMany({
           where: { ownerId: orgId, id: { in: top.map(([id]) => id) } },
-          select: { id: true, contentTitle: true, tweetText: true, contentUrl: true, authorHandle: true },
+          select: { id: true, title: true, url: true, domain: true },
         })
       : [];
     const itemById = new Map(topItems.map((i) => [i.id, i]));
@@ -401,8 +392,8 @@ export async function getOrgMonth(orgId: string, month: string, now = new Date()
         const item = itemById.get(id);
         return {
           signalId: id,
-          title: item ? (item.contentTitle ?? item.tweetText.slice(0, 120)) : null,
-          domain: item ? (hostOf(item.contentUrl) ?? item.authorHandle) : null,
+          title: item ? (item.title ?? item.url.slice(0, 120)) : null,
+          domain: item ? item.domain : null,
           deleted: !item,
           costUsd: e.cost,
           calls: e.calls,

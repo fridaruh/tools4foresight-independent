@@ -33,6 +33,14 @@ export const PRICES: Price[] = [
   // Homepage; no hay página de precios oficial.
   { provider: "typesafe", model: "jev-1.13.0", effectiveFrom: "2026-12-07", inputPerMTok: 0.042, outputPerMTok: 0, source: "https://typesafe.ai" },
   { provider: "typesafe", model: "jev-latest", effectiveFrom: "2026-12-07", inputPerMTok: 0.042, outputPerMTok: 0, source: "https://typesafe.ai" },
+  // Fetch propio (directo con UA de navegador) y Wayback Machine: sin proveedor que
+  // cobre. Tarifa 0 explícita para que no aparezcan como "sin tarifa" en /admin.
+  { provider: "fetch", model: "direct", effectiveFrom: "2026-12-07", inputPerMTok: 0, outputPerMTok: 0, source: "fetch propio, sin costo de proveedor" },
+  { provider: "fetch", model: "wayback", effectiveFrom: "2026-12-07", inputPerMTok: 0, outputPerMTok: 0, source: "https://archive.org/help/wayback_api.php (gratuito)" },
+  // Jina Reader (provider "jina", model "reader"): SIN tarifa a propósito. Consultado el
+  // 2026-12-07: jina.ai/reader y jina.ai/api-dashboard/pricing no publican USD por millón
+  // de tokens (solo "se cobra por tokens de la respuesta" y un modelo de precios nuevo
+  // desde 2025-05-06). Cuando haya una cifra oficial, agregarla aquí con su fuente.
 ];
 
 /** La tarifa vigente más reciente con `effectiveFrom <= at`, o null si no hay. */

@@ -13,7 +13,7 @@ export function SyncButton() {
     setResult(null);
     try {
       const res = await fetch("/api/sync", { method: "POST" });
-      // `/api/sync` corre las cuatro etapas, no solo la ingesta, y ya devuelve el
+      // `/api/sync` corre las etapas del pipeline (fetch, categorize, analyze) y ya devuelve el
       // resumen armado (una linea con lo que avanzo cada una). El 429 del cooldown
       // de 30 min llega por el mismo camino, en `error`.
       const data = (await res.json()) as { summary?: string; error?: string };
@@ -23,7 +23,7 @@ export function SyncButton() {
       setResult("No se pudo conectar con el servidor");
     } finally {
       setSyncing(false);
-      // El resumen ahora es de cuatro etapas y da mas que leer que el "+3 likes" de antes.
+      // El resumen es de varias etapas y da que leer: se deja 8 s en pantalla.
       setTimeout(() => setResult(null), 8000);
     }
   }
@@ -41,8 +41,8 @@ export function SyncButton() {
         type="button"
         onClick={handleSync}
         disabled={syncing}
-        title="Traer likes, leer links, categorizar y analizar"
-        aria-label="Traer likes, leer links, categorizar y analizar"
+        title="Leer links, categorizar y analizar"
+        aria-label="Leer links, categorizar y analizar"
         className="flex h-9 w-9 items-center justify-center border border-ink bg-ink text-brand-white transition-colors duration-150 hover:border-brand-orange hover:bg-brand-orange disabled:opacity-60"
       >
         <svg

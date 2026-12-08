@@ -1,7 +1,6 @@
 import Link from "next/link";
-import { StatusBanner } from "@/components/StatusBanner";
-import { LikedItemsBoard } from "@/components/LikedItemsBoard";
-import { buildWhere, filtersFromSearchParams } from "@/lib/liked-items-query";
+import { SignalsBoard } from "@/components/SignalsBoard";
+import { buildWhere, filtersFromSearchParams } from "@/lib/signals-query";
 import { toBoardItem } from "@/lib/board-item";
 import { getSessionIdentity, requireUserPage } from "@/lib/require-user";
 import { withOwner } from "@/lib/tenant-db";
@@ -40,31 +39,24 @@ export default async function Home({
   const visible = isAdmin ? {} : { publishStatus: "published" as const };
   const where = { ...buildWhere(filters), ...visible, ownerId };
 
-  const { items, total, allTotal, xConnected, cursor } = await withOwner(ownerId, async (tx) => {
-    const [items, total, allTotal, xToken, cursor] = await Promise.all([
-      tx.likedItem.findMany({
+  const { items, total, allTotal } = await withOwner(ownerId, async (tx) => {
+    const [items, total, allTotal] = await Promise.all([
+      tx.signal.findMany({
         where,
-        orderBy: [{ likedAt: "desc" }, { tweetId: "desc" }],
+        orderBy: [{ addedAt: "desc" }, { id: "desc" }],
         take: PAGE_SIZE,
       }),
-      tx.likedItem.count({ where }),
-      tx.likedItem.count({ where: { ownerId, ...visible } }),
-      isAdmin ? tx.xAuthToken.findFirst({ where: { userId: ownerId }, select: { id: true } }) : null,
-      isAdmin
-        ? tx.ingestionCursor.findFirst({
-            where: { userId: ownerId },
-            select: { lastStatus: true, lastError: true },
-          })
-        : null,
+      tx.signal.count({ where }),
+      tx.signal.count({ where: { ownerId, ...visible } }),
     ]);
-    return { items, total, allTotal, xConnected: Boolean(xToken), cursor };
+    return { items, total, allTotal };
   });
 
   if (!isAdmin) {
     if (allTotal === 0) {
       return (
         <div
-          data-section="likes"
+          data-section="catalogo"
           className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-6 py-8 sm:px-10"
         >
           <header>
@@ -79,31 +71,20 @@ export default async function Home({
         </div>
       );
     }
-  } else if (!xConnected) {
+  } else if (allTotal === 0) {
     return (
       <EmptyCockpit
-        title="Conecta tu cuenta de X para empezar"
-        body="Tu catálogo se llena con lo que le das like en X. Conéctala desde Sistema y la primera ingesta trae tu historial."
-        ctaHref="/conexion"
-        ctaLabel="Ir a Sistema"
-      />
-    );
-  }
-
-  if (isAdmin && allTotal === 0) {
-    return (
-      <EmptyCockpit
-        title="Todavía no hay likes sincronizados"
-        body="Tu primera ingesta corre a las 06:00 UTC, o dispárala ahora mismo desde Sistema."
-        ctaHref="/conexion"
-        ctaLabel="Ir a Sistema"
+        title="Todavía no hay señales en tu banco"
+        body="Agrega enlaces uno a uno desde Análisis o en lote con un CSV desde Sistema. El pipeline los lee, los clasifica y los analiza."
+        ctaHref="/enrich"
+        ctaLabel="Agregar enlaces"
       />
     );
   }
 
   return (
     <div
-      data-section="likes"
+      data-section="catalogo"
       className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-6 py-8 sm:px-10"
     >
       <header>
@@ -113,9 +94,7 @@ export default async function Home({
         </p>
       </header>
 
-      {isAdmin && cursor && <StatusBanner lastStatus={cursor.lastStatus} lastError={cursor.lastError} />}
-
-      <LikedItemsBoard
+      <SignalsBoard
         initialItems={items.map(toBoardItem)}
         initialTotal={total}
         initialNextOffset={items.length < total ? items.length : null}
@@ -125,7 +104,7 @@ export default async function Home({
   );
 }
 
-/** Estado vacío del cockpit (sin X conectada, o conectada pero sin items todavía). */
+/** Estado vacío del cockpit (banco sin señales todavía). */
 function EmptyCockpit({
   title,
   body,
@@ -139,7 +118,7 @@ function EmptyCockpit({
 }) {
   return (
     <div
-      data-section="likes"
+      data-section="catalogo"
       className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-6 py-8 sm:px-10"
     >
       <header>
@@ -169,8 +148,8 @@ function Landing() {
       <div className="flex flex-col items-center gap-4">
         <h1 className="section-title text-ink">Tools 4 Foresight</h1>
         <p className="max-w-md text-base leading-relaxed text-ink-subtle">
-          Conecta tu cuenta de X y convierte tus likes en un banco de señales categorizado, con
-          análisis de impacto y un grafo de temas — no solo el link guardado.
+          Guarda los enlaces que tu organización vigila y conviértelos en un banco de señales
+          categorizado, con análisis de impacto y un grafo de temas — no solo el link guardado.
         </p>
       </div>
       <div className="flex gap-3">

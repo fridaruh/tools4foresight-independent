@@ -60,29 +60,29 @@ async function temas(tx: TenantTx) {
 }
 
 async function senales(tx: TenantTx) {
-  const items = await tx.likedItem.findMany({
+  const items = await tx.signal.findMany({
     where: { publishStatus: "published", embeddedAt: { not: null } },
     orderBy: [{ clusterId: "asc" }, { vitality: "desc" }],
     select: {
       id: true,
-      contentTitle: true,
-      tweetText: true,
-      tweetUrl: true,
-      contentUrl: true,
+      title: true,
+      url: true,
+      domain: true,
       category: true,
       pestel: true,
-      likedAt: true,
+      addedAt: true,
       vitality: true,
       cluster: { select: { name: true, status: true, horizon: true } },
     },
   });
   return items.map((i) => ({
     id: i.id,
-    titulo: i.contentTitle ?? i.tweetText.slice(0, 120),
-    url: i.contentUrl ?? i.tweetUrl,
+    titulo: i.title ?? i.url.slice(0, 120),
+    url: i.url,
+    dominio: i.domain,
     categoria: i.category ?? "",
     pestel: i.pestel.join("|"),
-    fecha_like: iso(i.likedAt),
+    fecha_agregada: iso(i.addedAt),
     vitalidad: round(i.vitality),
     tema: i.cluster?.name ?? "",
     tema_estado: i.cluster ? (i.cluster.status === "alive" ? "vivo" : "muerto") : "sin tema",

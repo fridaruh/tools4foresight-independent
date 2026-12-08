@@ -57,7 +57,7 @@ export async function DELETE(request: NextRequest) {
   // Borra la definicion y los valores que ya se hayan capturado en esa columna.
   await withOwner(user.orgId, (tx) =>
     Promise.all([
-      tx.likedItemCustomField.deleteMany({ where: { ownerId: user.orgId, fieldKey: key } }),
+      tx.signalCustomField.deleteMany({ where: { ownerId: user.orgId, fieldKey: key } }),
       tx.customFieldDefinition.deleteMany({ where: { ownerId: user.orgId, fieldKey: key } }),
     ]),
   );

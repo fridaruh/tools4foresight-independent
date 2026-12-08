@@ -15,11 +15,12 @@ import { getAnalysisSystemPrompts } from "@/lib/analysis-prompts";
 import { budgetExceeded, type JobFn } from "@/lib/jobs/types";
 import { reserveQuota } from "@/lib/quota";
 import { withOwner } from "@/lib/tenant-db";
+import { SIGNAL_TEXT_SELECT } from "@/lib/signal-text";
 
 /**
- * Solo se analizan los N likes mas recientes (decision de Frida: "de momento solo corre
- * los ultimos 600 tweets, de los mas recientes a los mas antiguos"). Lo de atras no se
- * toca aunque este sin analizar.
+ * Solo se analizan las N señales mas recientes por `addedAt` (decision de Frida: "de
+ * momento solo corre los ultimos 600, de los mas recientes a los mas antiguos"). Lo de
+ * atras no se toca aunque este sin analizar.
  */
 export const ANALYSIS_WINDOW = 600;
 
@@ -45,7 +46,7 @@ function needsWork(item: WindowItem): boolean {
 }
 
 /**
- * Genera tldr/impacto/"por que importa" de los likes mas recientes que aun no los
+ * Genera tldr/impacto/"por que importa" de las señales mas recientes que aun no los
  * tienen.
  *
  * Es incremental a proposito: 600 items son varios cientos de llamadas al modelo y no
@@ -59,15 +60,13 @@ export const runAnalyze: JobFn = async (ctx) => {
     const prompts = await getAnalysisSystemPrompts(tx, ctx.ownerId);
     // Lo descartado en la pantalla de enriquecimiento no entra: son items que el
     // usuario ya decidio no trabajar, y cada uno cuesta varias llamadas al modelo.
-    const window = await tx.likedItem.findMany({
-      where: { ownerId: ctx.ownerId, enrichDiscarded: false },
-      orderBy: [{ likedAt: "desc" }, { tweetId: "desc" }],
+    const window = await tx.signal.findMany({
+      // Sin las `pending`: ver jobs/categorize.ts.
+      where: { ownerId: ctx.ownerId, enrichDiscarded: false, fetchStatus: { not: "pending" } },
+      orderBy: [{ addedAt: "desc" }, { id: "desc" }],
       take: ANALYSIS_WINDOW,
       select: {
-        id: true,
-        tweetText: true,
-        contentTitle: true,
-        contentDescription: true,
+        ...SIGNAL_TEXT_SELECT,
         tldr: true,
         tldrSource: true,
         impact: true,
@@ -115,11 +114,7 @@ export const runAnalyze: JobFn = async (ctx) => {
 
     attempted += 1;
     const tel = { ownerId: ctx.ownerId, signalId: item.id, jobRunId: ctx.runId };
-    const source: AnalysisInput = {
-      tweetText: item.tweetText,
-      contentTitle: item.contentTitle,
-      contentDescription: item.contentDescription,
-    };
+    const source: AnalysisInput = item;
 
     try {
       // Cada etapa se escribe en cuanto termina. Si una llamada posterior falla o la
@@ -130,7 +125,7 @@ export const runAnalyze: JobFn = async (ctx) => {
       if (tldr === null && item.tldrSource !== "manual") {
         tldr = await generateTldr(source, prompts.tldr, tel);
         const written = await withOwner(ctx.ownerId, (tx) =>
-          tx.likedItem.updateMany({
+          tx.signal.updateMany({
             where: { id: item.id, ownerId: ctx.ownerId, tldr: null, tldrSource: { not: "manual" } },
             data: { tldr, tldrSource: "auto", tldrGeneratedAt: new Date() },
           }),
@@ -145,7 +140,7 @@ export const runAnalyze: JobFn = async (ctx) => {
         // El `AND impact IS NULL` cubre la carrera con una edicion manual hecha
         // mientras corria el job: gana lo que escribio el usuario.
         const written = await withOwner(ctx.ownerId, (tx) =>
-          tx.likedItem.updateMany({
+          tx.signal.updateMany({
             where: { id: item.id, ownerId: ctx.ownerId, impact: null, impactSource: { not: "manual" } },
             data: { impact, impactSource: "auto", impactGeneratedAt: new Date() },
           }),
@@ -159,7 +154,7 @@ export const runAnalyze: JobFn = async (ctx) => {
       if (whyMatters === null && item.whyMattersSource !== "manual" && impact !== null) {
         whyMatters = await generateWhyMatters(source, impact, prompts.whyMatters, tel);
         const written = await withOwner(ctx.ownerId, (tx) =>
-          tx.likedItem.updateMany({
+          tx.signal.updateMany({
             where: {
               id: item.id,
               ownerId: ctx.ownerId,

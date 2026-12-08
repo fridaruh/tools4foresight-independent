@@ -12,7 +12,6 @@
     "seed:demo": "tsx scripts/seed-demo.ts",
     "shots:onboarding": "tsx scripts/onboarding-screenshots.ts",
     "db:app-role": "tsx scripts/setup-app-role.ts",
-    "rotate:key": "tsx scripts/rotate-encryption-key.ts",
     "qa:crypto": "tsx scripts/qa-crypto.ts",
     "qa:tenant": "tsx scripts/qa-tenant-isolation.ts",
     "qa:quota": "tsx scripts/qa-quota.ts",
@@ -21,23 +20,28 @@
     "qa:dispatch": "tsx scripts/qa-dispatch.ts",
     "qa:ui": "tsx scripts/qa-ui-smoke.ts",
     "qa:cats": "tsx scripts/qa-categories.ts",
+    "qa:intake": "tsx scripts/qa-signal-intake.ts",
     "qa:admin": "tsx scripts/qa-admin.ts",
     "qa:telemetry-report": "tsx scripts/qa-telemetry-report.ts",
     "qa:public": "tsx scripts/qa-public-api.ts",
-    "qa:telemetry": "tsx scripts/qa-telemetry.ts"
+    "qa:telemetry": "tsx scripts/qa-telemetry.ts",
+    "qa:content": "tsx scripts/qa-content-pipeline.ts"
   },
   "dependencies": {
+    "@mozilla/readability": "^0.6.0",
     "@prisma/adapter-pg": "^7.9.0",
     "@prisma/client": "^7.9.0",
     "@vercel/functions": "^3.9.5",
     "better-auth": "^1.6.26",
+    "linkedom": "^0.18.15",
     "lucide-react": "^1.33.0",
     "next": "16.2.12",
     "pg": "^8.22.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "react-force-graph-2d": "^1.29.1",
-    "resend": "^6.18.1"
+    "resend": "^6.18.1",
+    "unpdf": "^3.0.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

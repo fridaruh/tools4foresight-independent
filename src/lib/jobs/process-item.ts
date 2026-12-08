@@ -1,17 +1,18 @@
 import { withOwner, type TenantTx } from "@/lib/tenant-db";
-import { fetchContentMetadata } from "@/lib/content-fetch";
+import { fetchSignalContent, type ContentRetriever } from "@/lib/signal-content";
 import { categorizeBatch } from "@/lib/categorize";
 import { pestelClassifyBatch } from "@/lib/pestel-classify";
 import { generateImpact, generateTldr, generateWhyMatters, type AnalysisInput } from "@/lib/analyze";
 import { getAnalysisSystemPrompts } from "@/lib/analysis-prompts";
 import { toBoardItem } from "@/lib/board-item";
+import type { SignalTextInput } from "@/lib/signal-text";
 
 /**
- * Corre la cadena completa sobre UN item de UN tenant: fetch de contenido →
+ * Corre la cadena completa sobre UNA señal de UN tenant: fetch de contenido →
  * categorización → PESTEL → TL;DR → impacto → "por qué importa".
  *
  * Es la versión síncrona de lo que los jobs hacen por lotes, y existe para el
- * enlace agregado a mano: quien acaba de pegar una URL espera ver la fila llena,
+ * enlace recién agregado: quien acaba de pegar una URL espera ver la fila llena,
  * no esperar al cron. Cada etapa es independiente — si la categorización falla
  * (Ollama caído, sin API key), el item se queda con `category = null` y los jobs
  * normales lo levantan después, igual que a cualquier otro.
@@ -24,19 +25,30 @@ import { toBoardItem } from "@/lib/board-item";
  * abierta ese tiempo contra el pooler de Neon se come una conexión del pool por
  * item (PLAN §7.4). Cada escritura abre la suya, corta, y el `ownerId` viaja en
  * el `where` de todas.
+ *
+ * Contenido: si la señal sigue `pending`, pasa por la librería de contenido
+ * (src/lib/content) igual que en el job. Si la cadena completa falla, la señal se
+ * BORRA en silencio y no se gasta ninguna llamada al modelo: se devuelve
+ * `{ ok: false, deleted: true }` para que la UI quite la fila sin mensaje.
+ *
+ * `deps.retriever` existe para probar sin red (scripts/qa-content-pipeline.ts).
  */
-export async function processSingleItem(ownerId: string, id: string) {
+export async function processSingleItem(
+  ownerId: string,
+  id: string,
+  deps: { retriever?: ContentRetriever } = {},
+) {
   const item = await withOwner(ownerId, (tx) =>
-    tx.likedItem.findFirst({
+    tx.signal.findFirst({
       where: { id, ownerId },
       select: {
         id: true,
-        tweetId: true,
-        authorHandle: true,
-        tweetText: true,
-        contentUrl: true,
-        contentTitle: true,
-        contentDescription: true,
+        url: true,
+        domain: true,
+        title: true,
+        description: true,
+        notes: true,
+        bodyText: true,
         fetchStatus: true,
         category: true,
         categorySource: true,
@@ -54,7 +66,42 @@ export async function processSingleItem(ownerId: string, id: string) {
 
   // No encontrado y "de otro tenant" son la misma respuesta a propósito: un 404
   // distinto de un 403 le diría al curioso que el item existe.
-  if (!item) return { ok: false as const, error: "No encontrado" };
+  if (!item) return { ok: false as const, deleted: false as const, error: "No encontrado" };
+
+  // Lo que ven los modelos. Se actualiza con el contenido si el fetch de abajo lo trae.
+  const text: SignalTextInput = {
+    id: item.id,
+    url: item.url,
+    domain: item.domain,
+    title: item.title,
+    description: item.description,
+    notes: item.notes,
+    bodyText: item.bodyText,
+  };
+
+  const errors: string[] = [];
+
+  // 1. Contenido del enlace, ANTES de leer catálogo y prompts: una señal irrecuperable
+  //    se borra y no tiene caso seguir. `retrieveContent` corre fuera de toda
+  //    transacción; la escritura (o el borrado) abre su propia tx corta.
+  if (item.fetchStatus === "pending") {
+    const fetched = await fetchSignalContent(ownerId, { id, url: item.url }, { retriever: deps.retriever });
+    if (fetched.decision === "success") {
+      const c = fetched.content;
+      text.title = c.title ?? text.title;
+      text.description = c.description ?? text.description;
+      text.bodyText = c.bodyText;
+    } else if (fetched.decision === "delete") {
+      // Silencioso a propósito (decisión de producto): sin mensaje de error, la fila
+      // simplemente desaparece. Si `deleted` es false, otro camino la cambió en medio;
+      // se sigue como si nada con lo que haya.
+      if (fetched.deleted) return { ok: false as const, deleted: true as const };
+    } else {
+      // `retry` (no debería pasar sin presupuesto) o `failed` (falta JINA_API_KEY): la
+      // señal se queda y se analiza con lo que hay (dominio, slug, nota).
+      errors.push(`No se pudo leer el contenido del enlace: ${fetched.reason}`);
+    }
+  }
 
   // El catálogo de categorías y los system prompts son DEL TENANT y se leen una
   // sola vez, igual que en los jobs por lotes: son la misma consulta para las
@@ -70,62 +117,14 @@ export async function processSingleItem(ownerId: string, id: string) {
   /** Azúcar: cada escritura es su propia transacción de tenant, corta. */
   const write = <T>(fn: (tx: TenantTx) => Promise<T>) => withOwner(ownerId, fn);
 
-  const errors: string[] = [];
-  let contentTitle = item.contentTitle;
-  let contentDescription = item.contentDescription;
-
-  // 1. Contenido del enlace. Sin esto la categorizacion trabaja sobre una URL pelada.
-  if (item.contentUrl && item.fetchStatus === "pending") {
-    try {
-      const content = await fetchContentMetadata(item.contentUrl);
-      contentTitle = content.title;
-      contentDescription = content.description;
-      await write((tx) =>
-        tx.likedItem.updateMany({
-          where: { id, ownerId },
-          data: {
-            contentTitle: content.title,
-            contentDescription: content.description,
-            contentImageUrl: content.imageUrl,
-            contentPublishedAt: content.publishedAt,
-            fetchedAt: new Date(),
-            fetchStatus: "success",
-          },
-        }),
-      );
-    } catch (error) {
-      await write((tx) =>
-        tx.likedItem.updateMany({
-          where: { id, ownerId },
-          data: { fetchedAt: new Date(), fetchStatus: "failed" },
-        }),
-      );
-      // No se corta: el titulo del enlace ayuda, pero la URL sola tambien dice algo
-      // (el dominio, el slug) y el modelo puede clasificar con eso.
-      errors.push(`No se pudo leer el contenido del enlace: ${message(error)}`);
-    }
-  }
-
   // 2. Categoria. Un "lote" de uno solo: reusa el mismo prompt y el mismo parseo que
   //    el job por lotes, sin duplicar el manejo de respuestas raras del modelo.
   if (item.category === null && item.categorySource !== "manual") {
     try {
-      const [result] = await categorizeBatch(
-        [
-          {
-            tweetId: item.tweetId,
-            authorHandle: item.authorHandle,
-            tweetText: item.tweetText,
-            contentTitle,
-            contentDescription,
-          },
-        ],
-        categories,
-        { ownerId, signalId: id },
-      );
+      const [result] = await categorizeBatch([text], categories, { ownerId, signalId: id });
       if (result) {
         await write((tx) =>
-          tx.likedItem.updateMany({
+          tx.signal.updateMany({
             where: { id, ownerId, category: null, categorySource: { not: "manual" } },
             data: {
               category: result.category,
@@ -142,18 +141,15 @@ export async function processSingleItem(ownerId: string, id: string) {
     }
   }
 
-  // 2b. PESTEL. A diferencia del job de fondo (que solo toca likes de las ultimas 2
-  //     semanas), este boton es un pedido explicito sobre este item puntual, asi que
+  // 2b. PESTEL. A diferencia del job de fondo (que solo toca señales de las ultimas 2
+  //     semanas), este boton es un pedido explicito sobre esta señal puntual, asi que
   //     no aplica esa ventana — solo respeta lo editado a mano, igual que categoria.
   if (item.pestel.length === 0 && item.pestelSource !== "manual") {
     try {
-      const [result] = await pestelClassifyBatch(
-        [{ tweetId: item.tweetId, tweetText: item.tweetText, contentTitle, contentDescription }],
-        { ownerId, signalId: id },
-      );
+      const [result] = await pestelClassifyBatch([text], { ownerId, signalId: id });
       if (result) {
         await write((tx) =>
-          tx.likedItem.updateMany({
+          tx.signal.updateMany({
             where: { id, ownerId, pestel: { equals: [] }, pestelSource: { not: "manual" } },
             data: { pestel: result.pestel, pestelSource: "auto" },
           }),
@@ -166,11 +162,7 @@ export async function processSingleItem(ownerId: string, id: string) {
 
   // 3. TL;DR, impacto y "por que importa", en ese orden: el tercero usa el segundo
   //    como contexto (ver lib/analyze.ts).
-  const source: AnalysisInput = {
-    tweetText: item.tweetText,
-    contentTitle,
-    contentDescription,
-  };
+  const source: AnalysisInput = text;
 
   try {
     let tldr = item.tldr;
@@ -178,7 +170,7 @@ export async function processSingleItem(ownerId: string, id: string) {
     if (tldr === null && item.tldrSource !== "manual") {
       tldr = await generateTldr(source, prompts.tldr, { ownerId, signalId: id });
       await write((tx) =>
-        tx.likedItem.updateMany({
+        tx.signal.updateMany({
           where: { id, ownerId, tldr: null, tldrSource: { not: "manual" } },
           data: { tldr, tldrSource: "auto", tldrGeneratedAt: new Date() },
         }),
@@ -190,7 +182,7 @@ export async function processSingleItem(ownerId: string, id: string) {
     if (impact === null && item.impactSource !== "manual") {
       impact = await generateImpact(source, prompts.impact, { ownerId, signalId: id });
       await write((tx) =>
-        tx.likedItem.updateMany({
+        tx.signal.updateMany({
           where: { id, ownerId, impact: null, impactSource: { not: "manual" } },
           data: { impact, impactSource: "auto", impactGeneratedAt: new Date() },
         }),
@@ -202,7 +194,7 @@ export async function processSingleItem(ownerId: string, id: string) {
     if (impact !== null && whyMatters === null && item.whyMattersSource !== "manual") {
       whyMatters = await generateWhyMatters(source, impact, prompts.whyMatters, { ownerId, signalId: id });
       await write((tx) =>
-        tx.likedItem.updateMany({
+        tx.signal.updateMany({
           where: { id, ownerId, whyMatters: null, whyMattersSource: { not: "manual" } },
           data: { whyMatters, whyMattersSource: "auto", whyMattersGeneratedAt: new Date() },
         }),
@@ -213,7 +205,7 @@ export async function processSingleItem(ownerId: string, id: string) {
   }
 
   const updated = await withOwner(ownerId, (tx) =>
-    tx.likedItem.findFirstOrThrow({ where: { id, ownerId } }),
+    tx.signal.findFirstOrThrow({ where: { id, ownerId } }),
   );
 
   return {

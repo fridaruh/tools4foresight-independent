@@ -83,7 +83,7 @@ async function handler(
     }
 
     // Visibilidad por rol (public-visibility.ts). `graph_snapshot_members` no
-    // tiene relación Prisma con `liked_items` (es una foto: guarda el id aunque
+    // tiene relación Prisma con `signals` (es una foto: guarda el id aunque
     // la señal ya no exista), así que para un `member` el cruce va en SQL: solo
     // miembros cuya señal existe HOY y está publicada. La corrida del grafo solo
     // mete publicadas, pero una señal pudo volver a `pending` después, y su id
@@ -100,7 +100,7 @@ async function handler(
       : await tx.$queryRaw<{ itemId: string; clusterId: string | null; vitality: number }[]>`
           SELECT m.item_id AS "itemId", m.cluster_id AS "clusterId", m.vitality AS "vitality"
           FROM graph_snapshot_members m
-          JOIN liked_items li ON li.id = m.item_id AND li.owner_id = ${ownerId}
+          JOIN signals li ON li.id = m.item_id AND li.owner_id = ${ownerId}
           WHERE m.snapshot_id = ${id}
             AND m.owner_id = ${ownerId}
             AND li.publish_status = 'published'

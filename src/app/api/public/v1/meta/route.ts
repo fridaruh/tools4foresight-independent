@@ -18,7 +18,7 @@
  * (visible o no) y ahora es explícita. Para un `member`, que solo ve publicadas,
  * los dos números coinciden: no hay "pendientes" que contarle.
  *
- * `dateRange` (`earliestLikedAt`/`latestLikedAt`) se calcula sobre lo que el rol
+ * `dateRange` (`earliestAddedAt`/`latestAddedAt`) se calcula sobre lo que el rol
  * ve (el banco completo para un org_admin, no solo lo publicado): responde "¿desde cuándo estoy guardando esto?",
  * una pregunta sobre el hábito de curación, no sobre el grafo.
  * ---------------------------------------------------------------------------------
@@ -56,8 +56,8 @@ async function handler(
       earliest,
       latest,
     ] = await Promise.all([
-      tx.likedItem.count({ where: visibleItems }),
-      tx.likedItem.count({ where: { ownerId, publishStatus: "published" } }),
+      tx.signal.count({ where: visibleItems }),
+      tx.signal.count({ where: { ownerId, publishStatus: "published" } }),
       tx.semanticCluster.count({ where: { ownerId, status: "alive" } }),
       tx.semanticCluster.count({ where: { ownerId, status: "dead" } }),
       tx.macroCluster.count({ where: { ownerId } }),
@@ -69,15 +69,15 @@ async function handler(
         orderBy: { takenAt: "desc" },
         select: { takenAt: true },
       }),
-      tx.likedItem.findFirst({
+      tx.signal.findFirst({
         where: visibleItems,
-        orderBy: { likedAt: "asc" },
-        select: { likedAt: true },
+        orderBy: { addedAt: "asc" },
+        select: { addedAt: true },
       }),
-      tx.likedItem.findFirst({
+      tx.signal.findFirst({
         where: visibleItems,
-        orderBy: { likedAt: "desc" },
-        select: { likedAt: true },
+        orderBy: { addedAt: "desc" },
+        select: { addedAt: true },
       }),
     ]);
 
@@ -110,8 +110,8 @@ async function handler(
       },
       lastGraphRunAt: result.lastSnapshot?.takenAt ?? null,
       dateRange: {
-        earliestLikedAt: result.earliest?.likedAt ?? null,
-        latestLikedAt: result.latest?.likedAt ?? null,
+        earliestAddedAt: result.earliest?.addedAt ?? null,
+        latestAddedAt: result.latest?.addedAt ?? null,
       },
     }),
     { cache: "short", request },

@@ -52,7 +52,7 @@ tool y cómo interpretar lo que devuelve. Que diga:
 - **Qué es** en el vocabulario del dominio ("una *señal* es una pieza de contenido
   guardada como indicio de futuro"), no en el de la base de datos.
 - **Cuándo usar esta y no otra**.
-- **Las trampas**: que `likedAt` es estimada, que un fósil no es un borrado, que
+- **Las trampas**: que `addedAt` (entró al banco) no es la fecha del artículo, que un fósil no es un borrado, que
   los ids de macro-tema no son estables, que el `score` no se le muestra a una
   persona.
 

@@ -24,13 +24,14 @@ import { withSignalVisibility } from "@/lib/public-visibility";
 // Prisma con @prisma/adapter-pg no corre en edge. Obligatorio en toda la API pública.
 export const runtime = "nodejs";
 
-type SortKey = "likedAt" | "vitality";
+type SortKey = "addedAt" | "vitality";
 
 function parseSort(raw: string | null): SortKey {
-  if (!raw) return "likedAt";
-  if (raw === "likedAt" || raw === "vitality") return raw;
-  // Los enums son sensibles a mayúsculas: "likedat" es un 400, no un alias.
-  throw new PublicApiError("invalid_parameter", 'El parámetro "sort" debe ser likedAt o vitality.', 400, "sort");
+  if (!raw) return "addedAt";
+  if (raw === "addedAt" || raw === "vitality") return raw;
+  // Los enums son sensibles a mayúsculas: "addedat" es un 400, no un alias. El
+  // viejo `likedAt` (antes de la Fase 3) tampoco es alias: es un 400 que dice qué usar.
+  throw new PublicApiError("invalid_parameter", 'El parámetro "sort" debe ser addedAt o vitality.', 400, "sort");
 }
 
 /** Un booleano solo acepta `true`/`false`; ausente = default documentado. */
@@ -85,22 +86,22 @@ async function handler(
   const rawCursor = params.get("cursor");
   const cursor = rawCursor ? decodeCursor(rawCursor) : null;
 
-  // Keyset compuesto `(likedAt, id)`, no offset. `likedAt` es una ESTIMACIÓN con
-  // empates frecuentes (varios ítems históricos comparten fecha): un cursor sobre
-  // ese campo solo se salta las filas empatadas que quedaron del otro lado del
-  // corte, y un offset se desordena entre páginas cuando entra contenido nuevo.
-  // El par (likedAt, id) sí es un orden TOTAL: dentro de un empate de likedAt el
+  // Keyset compuesto `(addedAt, id)`, no offset. `addedAt` es exacta pero tiene
+  // empates (un CSV entra entero en el mismo instante): un cursor sobre ese campo
+  // solo se salta las filas empatadas que quedaron del otro lado del corte, y un
+  // offset se desordena entre páginas cuando entra contenido nuevo.
+  // El par (addedAt, id) sí es un orden TOTAL: dentro de un empate de addedAt el
   // id desempata, así que "la fila siguiente" está definida sin ambigüedad y
   // ninguna fila se repite ni se pierde. Prisma lo implementa con
   // `cursor: { id }` + `skip: 1`, que traduce el id a los valores de las columnas
   // del `orderBy` y compara contra el par completo.
-  const orderBy: Prisma.LikedItemOrderByWithRelationInput[] =
+  const orderBy: Prisma.SignalOrderByWithRelationInput[] =
     sort === "vitality"
       ? // `vitality` es nullable y en Postgres un DESC pone los NULL PRIMERO:
         // sin `nulls: "last"` la primera página serían señales sin vitalidad
         // calculada, justo lo contrario de "más viva primero".
         [{ vitality: { sort: "desc", nulls: "last" } }, { id: "desc" }]
-      : [{ likedAt: "desc" }, { id: "desc" }];
+      : [{ addedAt: "desc" }, { id: "desc" }];
 
   // Visibilidad por rol (public-visibility.ts) ENCIMA de los filtros pedidos: un
   // member solo ve publicadas, y su `?publishStatus=pending` da `[]`.
@@ -115,14 +116,14 @@ async function handler(
   const [rows, total] = await withOwner(ownerId, async (tx) => {
     if (cursor) await assertCursorRowVisible(tx, cursor.id, { orgRole });
     return Promise.all([
-      tx.likedItem.findMany({
+      tx.signal.findMany({
         where,
         select: SIGNAL_SUMMARY_SELECT,
         orderBy,
         take: limit + 1,
         ...(cursor ? { cursor: { id: cursor.id }, skip: 1 } : {}),
       }),
-      tx.likedItem.count({ where }),
+      tx.signal.count({ where }),
     ]);
   });
 
@@ -135,7 +136,7 @@ async function handler(
     request,
     meta: {
       // `nextCursor` es null si y solo si `hasMore` es false.
-      nextCursor: hasMore && last ? encodeCursor({ likedAt: last.likedAt, id: last.id }) : null,
+      nextCursor: hasMore && last ? encodeCursor({ addedAt: last.addedAt, id: last.id }) : null,
       hasMore,
       count: page.length,
       total,

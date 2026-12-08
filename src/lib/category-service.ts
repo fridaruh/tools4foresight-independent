@@ -49,8 +49,8 @@ function sanitizeExamples(examples: unknown): string[] {
 }
 
 /**
- * El catálogo del tenant (orden de posición) + cuántos `liked_items` tiene cada
- * categoría + las "propuestas": valores de `liked_items.category` que no están
+ * El catálogo del tenant (orden de posición) + cuántos `signals` tiene cada
+ * categoría + las "propuestas": valores de `signals.category` que no están
  * en la tabla `categories` del tenant. Esto último pasa cuando el usuario
  * renombra o borra una categoría después de que el modelo ya la usó para
  * clasificar (el modelo solo puede devolver categorías del catálogo vigente al
@@ -62,7 +62,7 @@ export async function getCategoriesOverview(
 ): Promise<CategoriesOverview> {
   const [categories, grouped] = await Promise.all([
     tx.category.findMany({ where: { ownerId }, orderBy: { position: "asc" } }),
-    tx.likedItem.groupBy({
+    tx.signal.groupBy({
       by: ["category"],
       where: { ownerId },
       _count: { _all: true },
@@ -137,7 +137,7 @@ export type UpdateCategoryPatch = {
 /**
  * Edita una categoría del tenant. Si `isFallback: true`, desmarca cualquier otra
  * fallback del mismo tenant en la misma transacción (solo puede haber una). Si
- * cambia el nombre, renombra también `liked_items.category` del owner para que
+ * cambia el nombre, renombra también `signals.category` del owner para que
  * los items ya clasificados no queden huérfanos.
  */
 export async function updateCategory(
@@ -185,7 +185,7 @@ export async function updateCategory(
   const updated = await tx.category.update({ where: { id }, data });
 
   if (nextName) {
-    await tx.likedItem.updateMany({
+    await tx.signal.updateMany({
       where: { ownerId, category: current.name },
       data: { category: nextName },
     });
@@ -206,7 +206,7 @@ export async function deleteCategory(tx: TenantTx, ownerId: string, id: string):
     throw new CategoryServiceError("No se puede borrar la categoría de fallback", 409);
   }
 
-  await tx.likedItem.updateMany({
+  await tx.signal.updateMany({
     where: { ownerId, category: current.name },
     data: { category: null, categorySource: "auto" },
   });
@@ -222,7 +222,7 @@ export async function deleteCategory(tx: TenantTx, ownerId: string, id: string):
  */
 export async function recategorizeAuto(tx: TenantTx, ownerId: string): Promise<number> {
   const count = await tx.$executeRaw`
-    UPDATE liked_items
+    UPDATE signals
     SET category = NULL,
         category_confidence = NULL,
         category_reasoning = NULL,

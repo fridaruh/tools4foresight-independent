@@ -8,21 +8,21 @@
  * lo que sí entra es todo lo que decide A QUIÉN se despacha, que es donde un
  * error cruza datos entre tenants.
  *
- * Se crean dos tenants (organizaciones, cada una con su org_admin):
- *   A — con XAuthToken (falso, pero cifrado de verdad con token-crypto) y cursor.
- *   B — sin conectar X.
+ * Se crean dos tenants (organizaciones, cada una con su org_admin), A y B. Desde
+ * la Fase 3 no hay ingesta ni "conexión" que exigir: un tenant califica para las
+ * etapas del pipeline solo por tener el pipeline prendido.
  *
  * Y se comprueba:
- *   1. `listEligibleTenants("ingest")` trae a A y no a B.
+ *   1. `listEligibleTenants("analyze")` trae a A y a B; `JOB_NAMES` ya no tiene
+ *      `ingest`.
  *   2. `listEligibleTenants("graph")` no trae a A hasta que se le pone
  *      `graphDirtyAt` — el debounce de PLAN 3.10.
- *   3. `retryAfter` en el futuro saca a A de `ingest` (429 de X) pero NO de las
- *      otras etapas.
- *   4. `pipelineEnabled = false` lo saca de todas.
- *   5. `runJob("fetch", A)` deja un `job_run` con status ok y processed 0
+ *   3. `pipelineEnabled = false` lo saca de todas, y las únicas razones de salto
+ *      que reporta `listTenants` son `pipeline_disabled` y `graph_not_dirty`.
+ *   4. `runJob("fetch", A)` deja un `job_run` con status ok y processed 0
  *      (el tenant no tiene items).
- *   6. `claimCooldown` deja pasar una vez y bloquea la segunda.
- *   7. Lo que el dispatcher enumera son ids de ORGANIZACIÓN, nunca de persona:
+ *   5. `claimCooldown` deja pasar una vez y bloquea la segunda.
+ *   6. Lo que el dispatcher enumera son ids de ORGANIZACIÓN, nunca de persona:
  *      el `?owner=` del fan-out tiene que ser un `organizations.id`.
  *
  * Al final borra las dos organizaciones (cascade: su banco) y sus personas.
@@ -30,9 +30,9 @@
 import "dotenv/config";
 import { prisma } from "../src/lib/prisma";
 import { withOwner } from "../src/lib/tenant-db";
-import { encryptToken } from "../src/lib/token-crypto";
-import { listEligibleTenants } from "../src/lib/jobs/dispatcher";
+import { listEligibleTenants, listTenants } from "../src/lib/jobs/dispatcher";
 import { claimCooldown, runJob } from "../src/lib/jobs/runner";
+import { JOB_NAMES } from "../src/lib/jobs/types";
 import { QaFixtures } from "./qa-helpers/orgs";
 
 let failures = 0;
@@ -46,25 +46,6 @@ function check(name: string, ok: boolean, detail = "") {
   }
 }
 
-/** Un XAuthToken plausible: los tokens van cifrados igual que los de verdad. */
-/** `userId` en las tablas legadas de X guarda el id de la ORGANIZACIÓN. */
-async function connectX(orgId: string) {
-  await withOwner(orgId, (tx) =>
-    tx.xAuthToken.create({
-      data: {
-        userId: orgId,
-        xUserId: `qa-${orgId.slice(0, 8)}`,
-        accessToken: encryptToken(`qa-access-${orgId}`),
-        refreshToken: encryptToken(`qa-refresh-${orgId}`),
-        expiresAt: new Date(Date.now() + 3_600_000),
-      },
-    }),
-  );
-  await withOwner(orgId, (tx) =>
-    tx.ingestionCursor.create({ data: { userId: orgId, lastStatus: "idle" } }),
-  );
-}
-
 async function main() {
   const fx = new QaFixtures("dispatch");
 
@@ -74,12 +55,14 @@ async function main() {
     const a = orgA.orgId;
     const b = orgB.orgId;
 
-    await connectX(a);
-
-    // --- 1. ingest: solo el que tiene X conectado ---
-    const ingest = await listEligibleTenants("ingest");
-    check("ingest incluye al tenant con X conectado", ingest.includes(a));
-    check("ingest excluye al tenant sin XAuthToken", !ingest.includes(b));
+    // --- 1. sin ingesta: todo tenant con pipeline prendido califica ---
+    check(
+      "JOB_NAMES ya no tiene `ingest`",
+      !(JOB_NAMES as readonly string[]).includes("ingest"),
+      JOB_NAMES.join(", "),
+    );
+    const analyze = await listEligibleTenants("analyze");
+    check("analyze incluye a A y a B (no hay conexión que exigir)", analyze.includes(a) && analyze.includes(b));
 
     // --- 2. graph: solo los marcados como sucios ---
     const graphBefore = await listEligibleTenants("graph");
@@ -95,41 +78,32 @@ async function main() {
 
     const graphAfter = await listEligibleTenants("graph");
     check("graph incluye al tenant tras marcar graphDirtyAt", graphAfter.includes(a));
-    check("graph sigue sin incluir al tenant sin X", !graphAfter.includes(b));
-
-    // --- 3. retryAfter (429 de X) saca de ingest, no del resto ---
-    await withOwner(a, (tx) =>
-      tx.ingestionCursor.updateMany({
-        where: { userId: a },
-        data: { retryAfter: new Date(Date.now() + 3_600_000) },
-      }),
-    );
-
-    check(
-      "ingest excluye al tenant con retryAfter en el futuro",
-      !(await listEligibleTenants("ingest")).includes(a),
-    );
-    check(
-      "analyze NO se ve afectado por retryAfter (es límite de X, no del pipeline)",
-      (await listEligibleTenants("analyze")).includes(a),
-    );
-
-    await withOwner(a, (tx) =>
-      tx.ingestionCursor.updateMany({ where: { userId: a }, data: { retryAfter: null } }),
-    );
+    check("graph sigue sin incluir al tenant que no está sucio", !graphAfter.includes(b));
 
     // --- 4. pipelineEnabled = false lo saca de todo ---
     await withOwner(a, (tx) =>
       tx.userQuota.updateMany({ where: { ownerId: a }, data: { pipelineEnabled: false } }),
     );
     const disabled = await Promise.all([
-      listEligibleTenants("ingest"),
+      listEligibleTenants("fetch"),
       listEligibleTenants("analyze"),
       listEligibleTenants("graph"),
     ]);
     check(
-      "pipelineEnabled=false saca al tenant de ingest, analyze y graph",
+      "pipelineEnabled=false saca al tenant de fetch, analyze y graph",
       disabled.every((list) => !list.includes(a)),
+    );
+    const selection = await listTenants("graph");
+    const reasons = new Set(selection.skipped.map((sk) => sk.reason as string));
+    const unexpected = [...reasons].filter((r) => r !== "pipeline_disabled" && r !== "graph_not_dirty");
+    check(
+      "las únicas razones de salto son pipeline_disabled y graph_not_dirty",
+      unexpected.length === 0,
+      unexpected.join(", "),
+    );
+    check(
+      "A sale como pipeline_disabled",
+      selection.skipped.some((sk) => sk.ownerId === a && sk.reason === "pipeline_disabled"),
     );
     await withOwner(a, (tx) =>
       tx.userQuota.updateMany({ where: { ownerId: a }, data: { pipelineEnabled: true } }),
@@ -159,7 +133,7 @@ async function main() {
 
     // --- 7. el dispatcher habla en ids de organización ---
     const all = await Promise.all([
-      listEligibleTenants("ingest"),
+      listEligibleTenants("fetch"),
       listEligibleTenants("analyze"),
       listEligibleTenants("graph"),
     ]);

@@ -80,7 +80,7 @@ type Item = {
   id: string;
   title: string;
   tldr: string | null;
-  likedAt: Date;
+  addedAt: Date;
 };
 
 type ClusterRow = {
@@ -207,9 +207,9 @@ export async function refreshGraph(ownerId: string, trigger: GraphTrigger): Prom
       // Secuencial y no Promise.all: dentro de una transacción interactiva todo
       // va por la misma conexión, así que el paralelismo no compra nada y sí
       // complica el diagnóstico cuando una de las tres falla.
-      const rawItems = await tx.likedItem.findMany({
+      const rawItems = await tx.signal.findMany({
         where: { ownerId, publishStatus: "published", embeddedAt: { not: null } },
-        select: { id: true, contentTitle: true, tweetText: true, tldr: true, likedAt: true },
+        select: { id: true, title: true, url: true, tldr: true, addedAt: true },
       });
       const rawLinks = await tx.semanticLink.findMany({
         where: {
@@ -241,9 +241,9 @@ export async function refreshGraph(ownerId: string, trigger: GraphTrigger): Prom
 
   const items: Item[] = read.rawItems.map((i) => ({
     id: i.id,
-    title: i.contentTitle ?? i.tweetText.slice(0, 90),
+    title: i.title ?? i.url.slice(0, 90),
     tldr: i.tldr,
-    likedAt: i.likedAt,
+    addedAt: i.addedAt,
   }));
   const itemById = new Map(items.map((i) => [i.id, i]));
   const edges: GraphEdge[] = read.rawLinks.map((l) => ({
@@ -463,12 +463,12 @@ export async function refreshGraph(ownerId: string, trigger: GraphTrigger): Prom
       }
 
       // 6. Escribir membresías, vitalidad, temas y snapshot.
-      await tx.likedItem.updateMany({
+      await tx.signal.updateMany({
         data: { clusterId: null },
         where: { ownerId, clusterId: { not: null } },
       });
       for (const r of resolved) {
-        await tx.likedItem.updateMany({
+        await tx.signal.updateMany({
           data: { clusterId: r.clusterId },
           where: { ownerId, id: { in: r.members } },
         });
@@ -479,7 +479,7 @@ export async function refreshGraph(ownerId: string, trigger: GraphTrigger): Prom
       const vitVals = vitIds.map((id) => vitality.get(id) ?? 0);
       if (vitIds.length > 0) {
         await tx.$executeRaw`
-          UPDATE liked_items AS i
+          UPDATE signals AS i
           SET vitality = v.vit, vitality_at = ${now}
           FROM unnest(${vitIds}::text[], ${vitVals}::float8[]) AS v(id, vit)
           WHERE i.id = v.id AND i.owner_id = ${ownerId}`;
@@ -643,10 +643,10 @@ async function recomputeLinks(tx: TenantTx, ownerId: string): Promise<number> {
     SELECT gen_random_uuid()::text, ${ownerId}, pair.a, pair.b, MAX(pair.score)
     FROM (
       SELECT LEAST(src.id, n.id) AS a, GREATEST(src.id, n.id) AS b, n.score
-      FROM liked_items src
+      FROM signals src
       CROSS JOIN LATERAL (
         SELECT other.id, 1 - (other.embedding <=> src.embedding) AS score
-        FROM liked_items other
+        FROM signals other
         WHERE other.owner_id = ${ownerId}
           AND other.id <> src.id
           AND other.embedding IS NOT NULL
@@ -703,7 +703,7 @@ export function computeVitality(
 ): Map<string, number> {
   const own = new Map<string, number>();
   for (const item of items) {
-    const days = Math.max(0, (now.getTime() - item.likedAt.getTime()) / 86_400_000);
+    const days = Math.max(0, (now.getTime() - item.addedAt.getTime()) / 86_400_000);
     const halfLife = clusterOfItem.has(item.id) ? HALF_LIFE_DAYS : ORPHAN_HALF_LIFE_DAYS;
     own.set(item.id, Math.pow(0.5, days / halfLife));
   }
@@ -739,10 +739,10 @@ async function clusterStats(
   for (const id of members) {
     const item = itemById.get(id);
     if (!item) continue;
-    const t = item.likedAt.getTime();
+    const t = item.addedAt.getTime();
     if (t >= d30) velocity30d += 1;
     else if (t >= d60) velocityPrev30d += 1;
-    if (!lastSignalAt || item.likedAt > lastSignalAt) lastSignalAt = item.likedAt;
+    if (!lastSignalAt || item.addedAt > lastSignalAt) lastSignalAt = item.addedAt;
     sumVitality += vitality.get(id) ?? 0;
   }
 
@@ -766,16 +766,16 @@ async function clusterStats(
   // el de todos los usuarios juntos — el bug que arregla la tarea 3.9).
   const rows = await tx.$queryRaw<{ density: number | null; novelty: number | null }[]>`
     WITH c AS (
-      SELECT avg(embedding) AS centroid FROM liked_items
+      SELECT avg(embedding) AS centroid FROM signals
       WHERE owner_id = ${ownerId} AND id = ANY(${members}::text[])
     ), g AS (
-      SELECT avg(embedding) AS centroid FROM liked_items
+      SELECT avg(embedding) AS centroid FROM signals
       WHERE owner_id = ${ownerId} AND publish_status = 'published' AND embedding IS NOT NULL
     )
     SELECT
       (
         SELECT avg(1 - (i.embedding <=> c.centroid))
-        FROM liked_items i, c
+        FROM signals i, c
         WHERE i.owner_id = ${ownerId} AND i.id = ANY(${members}::text[])
       ) AS density,
       (SELECT c.centroid <=> g.centroid FROM c, g) AS novelty`;

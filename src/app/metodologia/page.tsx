@@ -20,7 +20,7 @@ export default function MetodologiaPage() {
         <section>
           <h2 className="section-heading mb-1 text-ink">1. Qué es una señal</h2>
           <p>
-            Una señal es un enlace que guardaste — por un like en X o porque lo agregaste a mano —
+            Una señal es un enlace que tu organización guardó — suelto, en una lista o desde un CSV —
             junto con lo que el sistema pudo leer de su contenido: título, texto y (cuando el sitio
             lo trae) fecha de publicación real. No toda señal es una tendencia; es materia prima.
             El foresight pasa cuando decides <strong>publicarla</strong>: eso es lo que la mete al

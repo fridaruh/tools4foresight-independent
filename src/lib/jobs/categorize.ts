@@ -1,10 +1,11 @@
-// Job de categorización (PLAN 3.4): clasifica los likes de UN tenant contra SU
+// Job de categorización (PLAN 3.4): clasifica las señales de UN tenant contra SU
 // catálogo (tabla `categories`). No corre PESTEL — eso es src/lib/jobs/pestel.ts,
 // que la route encadena por separado con el tiempo que sobre (PLAN 3.5).
 import { loadCategories } from "@/lib/categories";
 import { BATCH_SIZE, categorizeBatch, type CategorizationInput } from "@/lib/categorize";
 import { budgetExceeded, type JobFn } from "@/lib/jobs/types";
 import { withOwner } from "@/lib/tenant-db";
+import { SIGNAL_TEXT_SELECT } from "@/lib/signal-text";
 
 /** Lotes en vuelo al mismo tiempo. Ollama serializa por cuenta arriba de esto. */
 const CONCURRENCY = 4;
@@ -24,18 +25,20 @@ export const runCategorize: JobFn = async (ctx) => {
   // la nota en src/lib/jobs/types.ts sobre el pooler de Neon.
   const { categories, pending } = await withOwner(ctx.ownerId, async (tx) => {
     const categories = await loadCategories(tx, ctx.ownerId);
-    const pending = await tx.likedItem.findMany({
+    const pending = await tx.signal.findMany({
       // Se excluye lo editado a mano aunque haya quedado sin categoria: si el usuario
       // dejo un item en "Sin categorizar" a proposito, el job no debe rellenarlo.
-      where: { ownerId: ctx.ownerId, category: null, categorySource: { not: "manual" } },
-      orderBy: [{ fetchStatus: "asc" }, { likedAt: "desc" }],
-      select: {
-        tweetId: true,
-        authorHandle: true,
-        tweetText: true,
-        contentTitle: true,
-        contentDescription: true,
+      // Sin las `pending`: el job de fetch todavía no les trajo el contenido (bodyText)
+      // y puede borrarlas si el enlace es irrecuperable; analizarlas antes sería gastar
+      // llamadas al modelo sobre una URL pelada o sobre una señal que va a desaparecer.
+      where: {
+        ownerId: ctx.ownerId,
+        category: null,
+        categorySource: { not: "manual" },
+        fetchStatus: { not: "pending" },
       },
+      orderBy: [{ fetchStatus: "asc" }, { addedAt: "desc" }],
+      select: SIGNAL_TEXT_SELECT,
       take: MAX_ITEMS_PER_RUN,
     });
     return { categories, pending };
@@ -75,10 +78,9 @@ export const runCategorize: JobFn = async (ctx) => {
       // Escritura corta, en su propia withOwner: un solo UPDATE por lote (no una tx
       // por item) para no agotar el pool con CONCURRENCY lotes en vuelo. El
       // `owner_id` va explícito en el WHERE (cinturón y tirantes sobre RLS) y el
-      // match es por (owner_id, tweet_id) — dos tenants pueden compartir tweet_id
-      // si ambos dieron like al mismo tweet.
+      // match es por (owner_id, id).
       const written = await withOwner(ctx.ownerId, (tx) => tx.$executeRaw`
-        UPDATE liked_items AS li
+        UPDATE signals AS s
         SET category = v.category,
             category_source = 'auto',
             category_confidence = v.confidence,
@@ -88,16 +90,16 @@ export const runCategorize: JobFn = async (ctx) => {
         FROM (
           SELECT *
           FROM unnest(
-            ${results.map((r) => r.tweetId)}::text[],
+            ${results.map((r) => r.id)}::text[],
             ${results.map((r) => r.category)}::text[],
             ${results.map((r) => r.confidence)}::numeric[],
             ${results.map((r) => r.reasoning)}::text[]
-          ) AS t(tweet_id, category, confidence, reasoning)
+          ) AS t(id, category, confidence, reasoning)
         ) AS v
-        WHERE li.owner_id = ${ctx.ownerId}
-          AND li.tweet_id = v.tweet_id
-          AND li.category IS NULL
-          AND li.category_source <> 'manual'
+        WHERE s.owner_id = ${ctx.ownerId}
+          AND s.id = v.id
+          AND s.category IS NULL
+          AND s.category_source <> 'manual'
       `);
       categorized += written;
 
@@ -120,7 +122,7 @@ export const runCategorize: JobFn = async (ctx) => {
   }
 
   const remaining = await withOwner(ctx.ownerId, (tx) =>
-    tx.likedItem.count({ where: { ownerId: ctx.ownerId, category: null } }),
+    tx.signal.count({ where: { ownerId: ctx.ownerId, category: null } }),
   );
 
   return {

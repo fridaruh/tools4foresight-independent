@@ -9,8 +9,7 @@
  *
  * Qué deja listo:
  *   - `UserQuota` (nombre histórico; es la cuota de la org) con los límites
- *     default del plan (backfill 3 meses / 3 páginas, 2 páginas de X al día, 150
- *     items de análisis al día).
+ *     default del plan (150 items de análisis al día).
  *   - El catálogo de categorías: una copia por organización de la plantilla
  *     genérica de src/config/categories.ts, editable desde /categorias.
  *

@@ -1,6 +1,7 @@
 import { PESTEL_DIMENSIONS, normalizePestel } from "@/config/pestel";
 import { ollamaChat, withOneRetry } from "@/lib/ollama";
 import type { TelemetryBase } from "@/lib/telemetry";
+import { BODY_LIMITS, signalTextLines, type SignalTextInput } from "@/lib/signal-text";
 
 // Mismo patron de lotes que categorize.ts, prompt aparte a proposito: no se toca el
 // prompt de categoria (bien afinado, ver comentarios ahi) para clasificar algo
@@ -8,22 +9,18 @@ import type { TelemetryBase } from "@/lib/telemetry";
 export const PESTEL_BATCH_SIZE = 20;
 const REQUEST_TIMEOUT_MS = 90_000;
 
-export type PestelClassifyInput = {
-  tweetId: string;
-  tweetText: string;
-  contentTitle: string | null;
-  contentDescription: string | null;
-};
+export type PestelClassifyInput = SignalTextInput;
 
 export type PestelClassifyResult = {
-  tweetId: string;
+  /** Id de la señal (`signals.id`). */
+  id: string;
   pestel: string[];
 };
 
 function buildSystemPrompt(): string {
   const catalog = PESTEL_DIMENSIONS.map((d) => `- ${d.key}: ${d.label} (${d.letter})`).join("\n");
 
-  return `Clasificas tweets que una persona marco como "me gusta" segun el marco PESTEL.
+  return `Clasificas señales (enlaces a articulos y publicaciones) que una organizacion guardo en su banco de vigilancia, segun el marco PESTEL.
 
 Dimensiones disponibles:
 
@@ -31,19 +28,14 @@ ${catalog}
 
 Reglas:
 - Maximo 2 dimensiones por item, las mas relevantes. Casi nunca son mas de 2.
-- Si el tweet no encaja con claridad en ninguna dimension, devuelve un arreglo vacio en vez de forzar una.
+- Si la señal no encaja con claridad en ninguna dimension, devuelve un arreglo vacio en vez de forzar una.
 - No inventes dimensiones fuera del catalogo; usa las claves tal cual (political, economic, social, technological, environmental, legal).
 - Devuelve un arreglo JSON con exactamente un objeto por item, en el mismo orden, copiando el numero de "index" que se te dio. No agregues texto fuera del JSON.
 - Cada objeto lleva exactamente dos propiedades: "index" (numero) y "pestel" (arreglo de claves). La propiedad se llama "pestel", no "dimensions" ni otra cosa.`;
 }
 
 function renderItem(item: PestelClassifyInput, index: number): string {
-  const parts = [`index: ${index + 1}`, `tweet: ${item.tweetText.slice(0, 500)}`];
-  if (item.contentTitle) parts.push(`titulo del link: ${item.contentTitle.slice(0, 200)}`);
-  if (item.contentDescription) {
-    parts.push(`descripcion del link: ${item.contentDescription.slice(0, 400)}`);
-  }
-  return parts.join("\n");
+  return [`index: ${index + 1}`, ...signalTextLines(item, { body: BODY_LIMITS.pestel })].join("\n");
 }
 
 // El enum y additionalProperties son deliberados: sin ellos gpt-oss respondia con la
@@ -118,6 +110,6 @@ async function requestBatch(
     const result = byIndex.get(i + 1);
     // "dimensions" como alias por si el modelo vuelve a ignorar el nombre pedido.
     const pestel = normalizePestel(result?.pestel ?? result?.dimensions).slice(0, 2);
-    return { tweetId: item.tweetId, pestel };
+    return { id: item.id, pestel };
   });
 }

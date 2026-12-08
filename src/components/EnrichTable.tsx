@@ -2,11 +2,12 @@
 
 import { useState } from "react";
 import { CATEGORY_NAMES } from "@/config/categories";
-import { authorLabel, isManualItem, type BoardItem } from "@/lib/board-item";
-import { formatDate, formatLongDate, likedAtTooltip, truncate } from "@/lib/format";
+import { signalTitle, type BoardItem } from "@/lib/board-item";
+import { addedAtTooltip, formatDate, formatLongDate, truncate } from "@/lib/format";
+import { AddLinksPanel } from "@/components/AddLinksPanel";
 import { PestelSelect } from "@/components/PestelSelect";
 import { TagsInput } from "@/components/TagsInput";
-import { TweetModal } from "@/components/TweetModal";
+import { SignalModal } from "@/components/SignalModal";
 import { isPublishable, type PublishStatus } from "@/lib/publish";
 
 export type EnrichRow = {
@@ -65,7 +66,7 @@ function isDirty(row: EnrichRow, draft: Draft): boolean {
  * Celda de texto generado por el modelo (Impacto y "¿Por qué importa?").
  *
  * Se lee como texto y entra en edicion con doble click, no con un click: un click
- * suelto sobre la fila abre el popup del tweet, y en una tabla de 50 filas es facil
+ * suelto sobre la fila abre el popup de la señal, y en una tabla de 50 filas es facil
  * rozar una celda sin querer.
  */
 function ProseCell({
@@ -158,25 +159,24 @@ function ProseCell({
 }
 
 /**
- * Fecha que se muestra en la fila: la de publicación del contenido
- * (`contentPublishedAt`, extraída de la página) cuando se pudo recuperar, y solo
- * si no, la de cuándo se detectó/agregó el enlace — que es una fecha del catálogo,
- * no del contenido, y el tooltip lo aclara.
+ * Fecha que se muestra en la fila: la de publicación del artículo
+ * (`articlePublishedAt`, extraída de la página) cuando se pudo recuperar, y solo
+ * si no, la de cuándo entró al banco — que es una fecha del catálogo, no del
+ * contenido, y el tooltip lo aclara.
  */
 function ItemDate({ item }: { item: BoardItem }) {
-  if (item.contentPublishedAt) {
+  if (item.articlePublishedAt) {
     return (
-      <span title={`Fecha de publicación del contenido: ${formatLongDate(item.contentPublishedAt)}.`}>
-        {formatDate(item.contentPublishedAt)}
+      <span title={`Fecha de publicación del artículo: ${formatLongDate(item.articlePublishedAt)}.`}>
+        {formatDate(item.articlePublishedAt)}
       </span>
     );
   }
   return (
     <span
-      title={`${likedAtTooltip(item.likedAt, item.likedAtSource)} No se pudo recuperar la fecha de publicación del contenido; esta es la fecha en que se agregó/detectó.`}
+      title={`${addedAtTooltip(item.addedAt, item.source)} No se pudo recuperar la fecha de publicación del artículo; esta es la fecha en que entró al banco.`}
     >
-      {isManualItem(item) ? "+ " : "♥ ~"}
-      {formatDate(item.likedAt)}
+      + {formatDate(item.addedAt)}
     </span>
   );
 }
@@ -228,9 +228,6 @@ export function EnrichTable({
   const [processing, setProcessing] = useState<Record<string, boolean>>({});
   const fields = columns;
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [linkUrl, setLinkUrl] = useState("");
-  const [addingLink, setAddingLink] = useState(false);
-  const [linkError, setLinkError] = useState("");
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [bulkPublishing, setBulkPublishing] = useState(false);
 
@@ -249,7 +246,7 @@ export function EnrichTable({
   }
 
   async function patchRow(id: string, body: Record<string, unknown>): Promise<boolean> {
-    const res = await fetch(`/api/liked-items/${id}`, {
+    const res = await fetch(`/api/signals/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -329,7 +326,7 @@ export function EnrichTable({
    */
   async function setPublishStatus(id: string, next: PublishStatus) {
     setSaving((prev) => ({ ...prev, [id]: true }));
-    const res = await fetch(`/api/liked-items/${id}`, {
+    const res = await fetch(`/api/signals/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ publishStatus: next }),
@@ -375,7 +372,7 @@ export function EnrichTable({
   async function processRow(id: string) {
     setProcessing((prev) => ({ ...prev, [id]: true }));
     try {
-      const res = await fetch(`/api/liked-items/${id}/process`, { method: "POST" });
+      const res = await fetch(`/api/signals/${id}/process`, { method: "POST" });
       const data = (await res.json()) as {
         item?: BoardItem;
         tldr?: string | null;
@@ -383,7 +380,15 @@ export function EnrichTable({
         whyMatters?: string | null;
         pestel?: string[];
         errors?: string[];
+        deleted?: boolean;
       };
+
+      // El enlace no se pudo leer por ningún camino y la señal se borró (decisión de
+      // producto: en silencio). Se quita la fila sin mensaje.
+      if (data.deleted) {
+        setOrder((prev) => prev.filter((rowId) => rowId !== id));
+        return;
+      }
 
       if (res.ok && data.item) {
         const item = data.item;
@@ -421,76 +426,24 @@ export function EnrichTable({
     }
   }
 
-  async function addLink() {
-    const url = linkUrl.trim();
-    if (!url) return;
-
-    setAddingLink(true);
-    setLinkError("");
-    try {
-      const res = await fetch("/api/liked-items", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url }),
-      });
-      const data = (await res.json()) as { item?: BoardItem; error?: string };
-
-      if (!res.ok || !data.item) {
-        setLinkError(data.error ?? "No se pudo agregar el enlace.");
-        return;
-      }
-
-      // La fila aparece de inmediato, vacia, y se va llenando cuando termine el
-      // procesamiento: esperar 2 minutos con el formulario colgado seria peor.
-      const row = blankRow(data.item);
-      setSaved((prev) => ({ ...prev, [row.id]: row }));
-      setDrafts((prev) => ({ ...prev, [row.id]: toDraft(row) }));
-      setOrder((prev) => [row.id, ...prev]);
-      setLinkUrl("");
-      void processRow(row.id);
-    } catch {
-      setLinkError("No se pudo agregar el enlace.");
-    } finally {
-      setAddingLink(false);
-    }
+  /** "Uno" del panel de alta: la fila aparece vacía y se llena al terminar el procesamiento. */
+  function onSingleAdded(item: BoardItem) {
+    // La fila aparece de inmediato, vacia, y se va llenando cuando termine el
+    // procesamiento: esperar 2 minutos con el formulario colgado seria peor.
+    const row = blankRow(item);
+    setSaved((prev) => ({ ...prev, [row.id]: row }));
+    setDrafts((prev) => ({ ...prev, [row.id]: toDraft(row) }));
+    setOrder((prev) => [row.id, ...prev]);
+    void processRow(row.id);
   }
-
 
   const options = [...new Set([...CATEGORY_NAMES, ...categories])];
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Agregar un enlace que no viene de X. Vive aqui y no en la pantalla de likes
-          porque lo que se quiere ver enseguida es su fila enriquecida; el item entra
-          al catalogo igual. */}
-      {!discardedView && (
-        <div className="flex flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="url"
-              value={linkUrl}
-              onChange={(event) => {
-                setLinkUrl(event.target.value);
-                if (linkError) setLinkError("");
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") addLink();
-              }}
-              placeholder="Pega un enlace para agregarlo a mano"
-              className="min-w-0 flex-1 rounded-md border border-hairline bg-canvas px-3 py-1.5 text-sm text-ink outline-none placeholder:text-ink-tertiary focus:border-hairline-strong sm:min-w-72"
-            />
-            <button
-              type="button"
-              onClick={addLink}
-              disabled={addingLink || !linkUrl.trim()}
-              className="label-mono border border-ink bg-ink px-3 py-2 text-brand-white transition-colors duration-150 hover:border-brand-orange hover:bg-brand-orange disabled:opacity-50"
-            >
-              {addingLink ? "Agregando…" : "+ Agregar enlace"}
-            </button>
-          </div>
-          {linkError && <p className="text-xs text-danger">{linkError}</p>}
-        </div>
-      )}
+      {/* Alta de enlaces (uno, lista, CSV). Vive aqui y no en la pantalla de catálogo
+          porque lo que se quiere ver enseguida es su fila enriquecida. */}
+      {!discardedView && <AddLinksPanel onSingleAdded={onSingleAdded} />}
 
       {!discardedView && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -545,10 +498,10 @@ export function EnrichTable({
                     onClick={() => setSelectedId(id)}
                     className="text-left text-sm text-ink hover:underline"
                   >
-                    {item.contentTitle ?? truncate(item.tweetText, 120)}
+                    {truncate(signalTitle(item), 120)}
                   </button>
                   <p className="mt-0.5 text-xs text-ink-tertiary">
-                    {authorLabel(item)} · <ItemDate item={item} />
+                    {item.domain} · <ItemDate item={item} />
                   </p>
                   {processing[id] && (
                     <p className="mt-1 text-xs text-ink-subtle">
@@ -756,10 +709,10 @@ export function EnrichTable({
                       onClick={() => setSelectedId(id)}
                       className="text-left text-ink hover:underline"
                     >
-                      {item.contentTitle ?? truncate(item.tweetText, 120)}
+                      {truncate(signalTitle(item), 120)}
                     </button>
                     <p className="mt-0.5 text-xs text-ink-tertiary">
-                      {authorLabel(item)} · <ItemDate item={item} />
+                      {item.domain} · <ItemDate item={item} />
                     </p>
                     {processing[id] && (
                       <p className="mt-1 text-xs text-ink-subtle">
@@ -893,7 +846,7 @@ export function EnrichTable({
       </div>
 
       {selectedId && saved[selectedId] && (
-        <TweetModal
+        <SignalModal
           item={saved[selectedId].item}
           tldr={saved[selectedId].tldr}
           impact={saved[selectedId].impact}

@@ -11,7 +11,6 @@
 // eso, RLS devuelve 0 filas (ver src/lib/tenant-db.ts).
 
 export type JobName =
-  | "ingest"
   | "fetch"
   | "categorize"
   | "analyze"
@@ -20,7 +19,6 @@ export type JobName =
   | "tags";
 
 export const JOB_NAMES: readonly JobName[] = [
-  "ingest",
   "fetch",
   "categorize",
   "analyze",
@@ -46,7 +44,7 @@ export type JobResult = {
   processed: number;
   remaining: number;
   stoppedOnBudget: boolean;
-  /** Cuota agotada (X páginas, análisis/día). Distinto de presupuesto de tiempo. */
+  /** Cuota agotada (análisis/día). Distinto de presupuesto de tiempo. */
   stoppedOnQuota?: boolean;
   error?: string;
   /** Datos extra que cada job quiera devolver (conteos por etapa, etc.). */

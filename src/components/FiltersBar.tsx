@@ -6,8 +6,8 @@ import {
   DATE_RANGE_LABELS,
   UNCATEGORIZED,
   type DateRange,
-  type LikedItemsFilters,
-} from "@/lib/liked-items-query";
+  type SignalsFilters,
+} from "@/lib/signals-query";
 import type { CategoryOption } from "@/app/api/categories/route";
 import { PESTEL_DIMENSIONS, pestelDimension } from "@/config/pestel";
 
@@ -16,8 +16,8 @@ export function FiltersBar({
   onChange,
   resultCount,
 }: {
-  filters: LikedItemsFilters;
-  onChange: (next: LikedItemsFilters) => void;
+  filters: SignalsFilters;
+  onChange: (next: SignalsFilters) => void;
   resultCount: number;
 }) {
   const [options, setOptions] = useState<CategoryOption[]>([]);
@@ -86,7 +86,7 @@ export function FiltersBar({
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-hairline bg-surface-1 p-3">
       <div className="flex flex-wrap items-center gap-2">
-        {/* Rango sobre la fecha del like. flex-wrap: en 320px los cuatro rangos no
+        {/* Rango sobre la fecha en que la señal entró al banco. flex-wrap: en 320px los cuatro rangos no
             caben en una linea y sin esto el grupo desborda la barra. */}
         <div className="inline-flex flex-wrap items-center border border-hairline bg-surface-1">
           {DATE_RANGES.map((range) => (

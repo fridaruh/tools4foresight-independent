@@ -146,7 +146,7 @@ body {
   --section-label: "";
 }
 
-[data-section="likes"] {
+[data-section="catalogo"] {
   --section-index: "01";
   --section-label: "CATÁLOGO";
 }

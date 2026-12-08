@@ -2,26 +2,18 @@ import Link from "next/link";
 import { formatLongDate, truncate } from "@/lib/format";
 import { RetryFetchButton } from "@/components/RetryFetchButton";
 import { RunJobButton } from "@/components/RunJobButton";
-import { DisconnectXButton } from "@/components/DisconnectXButton";
-import { CsvLinksForm } from "@/components/CsvLinksForm";
 import { PipelineToggle } from "@/components/PipelineToggle";
 import { AnalysisPromptsEditor } from "@/components/AnalysisPromptsEditor";
 import { getPromptOverrides, PROMPT_DEFAULTS } from "@/lib/analysis-prompts";
 import { requireOrgAdminPage } from "@/lib/require-user";
 import { withOwner } from "@/lib/tenant-db";
-import { isXCreditsDepleted } from "@/lib/platform-flags";
 
 export const dynamic = "force-dynamic";
 
-const STATUS_LABELS: Record<string, string> = {
-  idle: "Sin correr todavía",
-  ok: "Última corrida sin problemas",
-  error_credits_depleted: "Se acabaron los créditos de la X API",
-  error: "La última corrida falló",
-};
-
 const JOB_LABELS: Record<string, string> = {
-  ingest: "Ingesta de likes",
+  // Corridas históricas: la ingesta de X ya no existe (Fase 3), pero sus filas
+  // en job_runs se conservan.
+  ingest: "Ingesta (histórico)",
   fetch: "Lectura de links",
   categorize: "Categorización",
   analyze: "Análisis",
@@ -38,62 +30,35 @@ const RUN_STATUS_LABELS: Record<string, string> = {
   budget: "cortado por tiempo",
 };
 
-/**
- * Copy de cada `?x_error=` que puede mandar el callback de X.
- *
- * Es un `Map` y no un objeto a propósito: `x_error` viene del query string, o
- * sea del usuario, y un lookup en un objeto plano con `constructor` o
- * `toString` devolvería una función del prototipo — que React no sabe
- * renderizar. Un `Map` solo tiene las claves que se le pusieron.
- */
-const X_ERROR_LABELS = new Map<string, string>([
-  ["state", "La conexión con X expiró o no se pudo verificar. Intenta de nuevo."],
-  ["cuenta_ya_conectada", "Esa cuenta de X ya está conectada a otro usuario."],
-  ["intercambio", "X no completó el intercambio de credenciales. Intenta de nuevo en un momento."],
-  ["sin_refresh", "X no devolvió un token de larga duración. Vuelve a autorizar la app."],
-]);
-
-export default async function ConexionPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ x_error?: string; x_connected?: string }>;
-}) {
+export default async function ConexionPage() {
   const user = await requireOrgAdminPage();
-  const { x_error } = await searchParams;
   // El tenant es la organización: ownerId = orgId.
   const ownerId = user.orgId;
 
-  const [tenant, xCreditsDepleted] = await Promise.all([
-    withOwner(ownerId, async (tx) => {
-      const [token, cursor, quota, jobRuns, byFetchStatus, failed, total, promptOverrides] =
-        await Promise.all([
-          tx.xAuthToken.findFirst({
-            where: { userId: ownerId },
-            select: { xUserId: true, xUsername: true, createdAt: true, updatedAt: true },
-          }),
-          tx.ingestionCursor.findFirst({ where: { userId: ownerId } }),
-          tx.userQuota.findFirst({ where: { ownerId } }),
-          tx.jobRun.findMany({
-            where: { ownerId },
-            orderBy: { createdAt: "desc" },
-            take: 10,
-          }),
-          tx.likedItem.groupBy({ by: ["fetchStatus"], where: { ownerId }, _count: { _all: true } }),
-          tx.likedItem.findMany({
-            where: { ownerId, fetchStatus: "failed" },
-            orderBy: { likedAt: "desc" },
-            take: 25,
-            select: { id: true, tweetText: true, contentUrl: true, authorHandle: true },
-          }),
-          tx.likedItem.count({ where: { ownerId } }),
-          getPromptOverrides(tx, ownerId),
-        ]);
-      return { token, cursor, quota, jobRuns, byFetchStatus, failed, total, promptOverrides };
-    }),
-    isXCreditsDepleted(),
-  ]);
+  const { quota, jobRuns, byFetchStatus, failed, total, promptOverrides } = await withOwner(
+    ownerId,
+    async (tx) => {
+      const [quota, jobRuns, byFetchStatus, failed, total, promptOverrides] = await Promise.all([
+        tx.userQuota.findFirst({ where: { ownerId } }),
+        tx.jobRun.findMany({
+          where: { ownerId },
+          orderBy: { createdAt: "desc" },
+          take: 10,
+        }),
+        tx.signal.groupBy({ by: ["fetchStatus"], where: { ownerId }, _count: { _all: true } }),
+        tx.signal.findMany({
+          where: { ownerId, fetchStatus: "failed" },
+          orderBy: { addedAt: "desc" },
+          take: 25,
+          select: { id: true, title: true, url: true, domain: true },
+        }),
+        tx.signal.count({ where: { ownerId } }),
+        getPromptOverrides(tx, ownerId),
+      ]);
+      return { quota, jobRuns, byFetchStatus, failed, total, promptOverrides };
+    },
+  );
 
-  const { token, cursor, quota, jobRuns, byFetchStatus, failed, total, promptOverrides } = tenant;
   const counts = Object.fromEntries(byFetchStatus.map((row) => [row.fetchStatus, row._count._all]));
 
   return (
@@ -105,7 +70,7 @@ export default async function ConexionPage({
         <div>
           <h1 className="section-title text-ink">Sistema</h1>
           <p className="text-sm text-ink-subtle">
-            Tu cuenta de X, tus cuotas del día y el historial de corridas.
+            Carga de enlaces, tus cuotas del día y el historial de corridas.
           </p>
         </div>
         <Link
@@ -116,96 +81,19 @@ export default async function ConexionPage({
         </Link>
       </header>
 
-      {xCreditsDepleted && (
-        <div className="border border-ink border-l-4 border-l-brand-orange bg-surface-1 p-4 text-sm">
-          <p className="label-mono text-brand-orange">status: x credits depleted</p>
-          <p className="mt-1 text-ink-subtle">
-            La cuenta de X compartida por la plataforma se quedó sin créditos de API. La ingesta de
-            todos los usuarios está pausada hasta que se recargue — no es un problema de tu cuenta.
-          </p>
-        </div>
-      )}
-
-      {x_error && (
-        <div className="border border-ink border-l-4 border-l-danger bg-surface-1 p-4 text-sm">
-          <p className="label-mono text-danger">status: error</p>
-          <p className="mt-1 text-ink-subtle">
-            {X_ERROR_LABELS.get(x_error) ?? "No se pudo completar la conexión con X."}
-          </p>
-        </div>
-      )}
-
-      <section className="grid gap-3 sm:grid-cols-2">
-        <div className="border border-hairline bg-surface-1 p-4">
-          <p className="label-mono text-ink-tertiary">Cuenta de X</p>
-          {token ? (
-            <>
-              <p className="mt-1 text-sm font-medium text-ink">
-                Conectada · @{token.xUsername ?? token.xUserId}
-              </p>
-              <p className="text-xs text-ink-subtle">
-                token renovado el {formatLongDate(token.updatedAt)}
-              </p>
-              <div className="mt-2">
-                <DisconnectXButton />
-              </div>
-            </>
-          ) : (
-            <>
-              <p className="mt-1 text-sm font-medium text-ink">Sin conectar</p>
-              <Link
-                href="/api/auth/x/login"
-                className="label-mono mt-2 inline-block border border-ink bg-ink px-3 py-2 text-brand-white transition-colors duration-150 hover:border-brand-orange hover:bg-brand-orange"
-              >
-                Conectar con X
-              </Link>
-            </>
-          )}
-        </div>
-
-        <div className="border border-hairline bg-surface-1 p-4">
-          <p className="label-mono text-ink-tertiary">Última ingesta</p>
-          <p className="mt-1 text-sm font-medium text-ink">
-            {STATUS_LABELS[cursor?.lastStatus ?? "idle"] ?? cursor?.lastStatus}
-          </p>
-          <p className="text-xs text-ink-subtle">
-            {cursor?.lastRunAt ? formatLongDate(cursor.lastRunAt) : "—"} · {total} likes guardados
-          </p>
-          {cursor?.retryAfter && new Date(cursor.retryAfter) > new Date() && (
-            <p className="mt-1 text-xs text-ink-tertiary">
-              X pidió esperar hasta {formatLongDate(cursor.retryAfter)}.
-            </p>
-          )}
-          {cursor?.backfillReachedWindow === false && (
-            <p className="mt-1 text-xs text-ink-tertiary">Backfill en progreso.</p>
-          )}
-          {cursor?.lastError && (
-            <p className="mt-1 text-xs text-danger">{truncate(cursor.lastError, 160)}</p>
-          )}
-        </div>
-      </section>
-
       <section className="flex flex-col gap-3">
         <h2 className="section-heading text-ink">Cuotas del día</h2>
         {quota ? (
           <>
             <ul className="grid gap-2 sm:grid-cols-3">
               <li className="border border-hairline bg-surface-1 p-3">
-                <p className="label-mono text-ink-tertiary">Páginas de X</p>
-                <p className="text-sm text-ink tabular-nums">
-                  {quota.xPagesUsedToday} / {quota.xPagesPerDay}
-                </p>
+                <p className="label-mono text-ink-tertiary">Señales en el banco</p>
+                <p className="text-sm text-ink tabular-nums">{total}</p>
               </li>
               <li className="border border-hairline bg-surface-1 p-3">
                 <p className="label-mono text-ink-tertiary">Análisis</p>
                 <p className="text-sm text-ink tabular-nums">
                   {quota.analyzeUsedToday} / {quota.analyzeItemsPerDay}
-                </p>
-              </li>
-              <li className="border border-hairline bg-surface-1 p-3">
-                <p className="label-mono text-ink-tertiary">Backfill</p>
-                <p className="text-sm text-ink tabular-nums">
-                  {quota.xBackfillMonths} meses · {quota.xBackfillPages} páginas
                 </p>
               </li>
             </ul>
@@ -231,8 +119,6 @@ export default async function ConexionPage({
         </div>
       </section>
 
-      <CsvLinksForm />
-
       <section className="flex flex-col gap-3">
         <h2 className="section-heading text-ink">Prompts del análisis</h2>
         <p className="text-sm text-ink-subtle">
@@ -251,7 +137,9 @@ export default async function ConexionPage({
       <section className="flex flex-col gap-3">
         <h2 className="section-heading text-ink">Extracción de contenido</h2>
         <ul className="flex flex-wrap gap-2 text-xs">
-          {(["success", "pending", "failed", "not_applicable"] as const).map((status) => (
+          {/* `not_applicable` solo existe en señales migradas de la ingesta de X
+              (un like sin enlace externo): se muestra si queda alguna. */}
+          {(["success", "pending", "failed", ...(counts.not_applicable ? ["not_applicable"] : [])] as const).map((status) => (
             <li
               key={status}
               className="label-mono border border-hairline bg-surface-1 px-3 py-1 text-ink-subtle"
@@ -274,9 +162,9 @@ export default async function ConexionPage({
                   className="flex items-center gap-3 border border-hairline bg-surface-1 p-3"
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm text-ink">{truncate(item.tweetText, 100)}</p>
+                    <p className="truncate text-sm text-ink">{truncate(item.title ?? item.url, 100)}</p>
                     <p className="truncate text-xs text-ink-tertiary">
-                      @{item.authorHandle} · {item.contentUrl}
+                      {item.domain} · {item.url}
                     </p>
                   </div>
                   <RetryFetchButton id={item.id} />

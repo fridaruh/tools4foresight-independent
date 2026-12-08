@@ -46,7 +46,7 @@ export async function horizonCounts(
       _count: { _all: true },
       _sum: { vitality: true },
     }),
-    // El conteo de señales sale de `liked_items`, no del campo `size` del tema:
+    // El conteo de señales sale de `signals`, no del campo `size` del tema:
     // `size` es la foto de la última corrida del grafo y puede haber quedado
     // desfasado si algo cambió después. Las filas de ahora son la verdad de ahora.
     //
@@ -54,7 +54,7 @@ export async function horizonCounts(
     // publicadas. `clusterId` lo escribe el job de grafo mirando solo publicadas,
     // pero una señal que volvió a `pending` después conserva su `clusterId` hasta
     // la siguiente corrida — sin este filtro, un member la contaría.
-    tx.likedItem.groupBy({
+    tx.signal.groupBy({
       by: ["clusterId"],
       where: withSignalVisibility(viewer, {
         ownerId,

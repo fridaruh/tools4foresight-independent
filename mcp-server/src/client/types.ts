@@ -2,7 +2,7 @@
 // Archivo solo de tipos: cero runtime, cero imports de valor.
 //
 // Prioridad de fuentes (verificada campo por campo contra
-// x-likes-curator/src/lib/public-dto.ts y los route handlers reales):
+// tools4foresight/src/lib/public-dto.ts y los route handlers reales):
 // implementación real > docs/API.md > este archivo. `docs/API.md` es el contrato
 // nominal entre los dos repos, pero se escribió a mano y tiene puntos que
 // divergen de lo que el servidor realmente responde (ver comentarios "DIVERGENCIA"
@@ -71,8 +71,8 @@ export type ApiErrorBody = {
 
 // ---------- Señal ----------
 
-export type SignalSource = 'x_like' | 'manual';
-export type LikedAtSource = 'tweet_date' | 'ordered';
+/** Por qué camino entró la señal al banco: un enlace suelto, una lista pegada o un CSV. */
+export type SignalSource = 'single' | 'list' | 'csv';
 export type ThemeStatus = 'alive' | 'dead';
 
 /**
@@ -83,21 +83,23 @@ export type ThemeStatus = 'alive' | 'dead';
  * — "esto ya lo revisé" vs. "esto todavía no lo miré".
  *
  * Valores tomados del schema real de la app multi-tenant
- * (`liked_items.publish_status`, default `"pending"`).
+ * (`signals.publish_status`, default `"pending"`).
  */
 export type PublishStatus = 'pending' | 'published';
 
 export type SignalSummaryDTO = {
   id: string;
   source: SignalSource;
+  /** Título del artículo o, si no se pudo leer, la URL recortada. */
   title: string;
+  /** URL canónica: la identidad de la señal dentro del banco. */
   url: string;
-  authorHandle: string;
-  authorName: string | null;
-  /** OJO: estimada. Ver likedAtEstimated/likedAtSource. */
-  likedAt: string;
-  likedAtEstimated: true;
-  likedAtSource: LikedAtSource;
+  /** Host de `url` sin `www.` (p. ej. `theverge.com`). */
+  domain: string;
+  /** Cuándo entró al banco. EXACTA (no es una estimación). */
+  addedAt: string;
+  /** Fecha del artículo según su metadata. `null` si el sitio no la publica. */
+  articlePublishedAt: string | null;
   /**
    * PENDIENTE DE CONFIRMAR contra la implementación real de la API multi-tenant
    * (fase 2 del plan, `src/lib/public-dto.ts` de tools4foresight): el campo está
@@ -114,20 +116,15 @@ export type SignalSummaryDTO = {
 };
 
 export type SignalDetailDTO = SignalSummaryDTO & {
-  tweetId: string;
-  tweetText: string;
-  tweetUrl: string;
-  tweetCreatedAt: string | null;
-  mediaUrls: string[];
-  contentUrl: string | null;
-  contentTitle: string | null;
-  contentDescription: string | null;
-  contentImageUrl: string | null;
-  contentPublishedAt: string | null;
+  description: string | null;
+  imageUrl: string | null;
+  /** Nota libre de quien la agregó al banco (o la columna de notas del CSV). */
+  notes: string | null;
   categoryConfidence: number | null;
   categoryReasoning: string | null;
   whyMatters: string | null;
   impact: string | null;
+  /** Cuándo se PUBLICÓ en el banco (publishStatus). No es la fecha del artículo. */
   publishedAt: string | null;
   vitalityAt: string | null;
   neighborCount: number;
@@ -327,7 +324,7 @@ export type MetaDTO = {
     snapshots: number;
   };
   lastGraphRunAt: string | null;
-  dateRange: { earliestLikedAt: string | null; latestLikedAt: string | null };
+  dateRange: { earliestAddedAt: string | null; latestAddedAt: string | null };
   domain: {
     halfLifeDays: number;
     orphanHalfLifeDays: number;

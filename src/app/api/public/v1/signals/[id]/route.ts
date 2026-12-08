@@ -35,7 +35,7 @@ async function handler(
   const result = await withOwner(ownerId, async (tx) => {
     // Visibilidad por rol: para un `member` una señal `pending` no existe, así
     // que cae en el mismo 404 que un id inexistente o de otro tenant.
-    const item = await tx.likedItem.findFirst({
+    const item = await tx.signal.findFirst({
       where: withSignalVisibility({ orgRole }, { id }),
       select: SIGNAL_DETAIL_SELECT,
     });

@@ -73,21 +73,25 @@ export function embeddingModelName(): string {
 
 /**
  * El texto que se embebe por señal: lo mismo que lee el usuario en la ficha
- * (título + TL;DR + "por qué importa"), no el tweet crudo. Una señal publicada
- * siempre trae whyMatters (lo exige src/lib/publish.ts); el fallback al texto
- * del tweet cubre datos viejos o inconsistentes sin tirar el job.
+ * (título + TL;DR + "por qué importa"), no la URL cruda. Una señal publicada
+ * siempre trae whyMatters (lo exige src/lib/publish.ts); el fallback a la URL
+ * cubre datos viejos o inconsistentes sin tirar el job.
+ *
+ * Ojo con el hash: el texto de una señal con título/TL;DR/whyMatters es idéntico
+ * al de antes de la Fase 3 (solo se renombró `contentTitle` -> `title`), así que
+ * la migración no invalida los embeddings existentes.
  */
 export function embeddingSourceText(item: {
-  contentTitle: string | null;
+  title: string | null;
   tldr: string | null;
   whyMatters: string | null;
-  tweetText: string;
+  url: string;
 }): string {
   const parts: string[] = [];
-  if (item.contentTitle) parts.push(item.contentTitle.slice(0, 300));
+  if (item.title) parts.push(item.title.slice(0, 300));
   if (item.tldr) parts.push(item.tldr);
   if (item.whyMatters) parts.push(item.whyMatters);
-  if (parts.length === 0) parts.push(item.tweetText.slice(0, 1500));
+  if (parts.length === 0) parts.push(item.url.slice(0, 1500));
   return parts.join("\n");
 }
 

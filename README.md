@@ -131,7 +131,7 @@ Cada job verifica y decrementa. `UsageEvent` registra cada llamada a APIs extern
 
 ```typescript
 const items = await withOwner(userId, (tx) =>
-  tx.$queryRaw`SELECT id FROM liked_items WHERE publish_status = 'published'`
+  tx.$queryRaw`SELECT id FROM signals WHERE publish_status = 'published'`
 );
 ```
 

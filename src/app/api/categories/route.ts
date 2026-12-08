@@ -18,7 +18,7 @@ export type CategoryOption = { name: string; count: number };
  *  - `/categorias` (PLAN 4.3): lee `categories` (el catálogo completo, ordenado
  *    por posición, con descripción/ejemplos/fallback), `distribution` (conteo
  *    por categoría del tenant) y `proposed` (valores de `category` en
- *    `liked_items` que ya no están en la tabla `categories` — quedan tras
+ *    `signals` que ya no están en la tabla `categories` — quedan tras
  *    renombrar o borrar).
  *
  * Todo dentro de `withOwner`: antes este handler leía con el `prisma` global y
@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
       // El conteo de `options` en scope=published es distinto del de `distribution`
       // (que siempre es del catálogo completo): se recalcula aparte para no mezclar
       // "cuántos tiene la categoría" con "cuántos publicados tiene".
-      const publishedGrouped = await tx.likedItem.groupBy({
+      const publishedGrouped = await tx.signal.groupBy({
         by: ["category"],
         where: { ownerId: user.orgId, publishStatus: "published" },
         _count: { _all: true },

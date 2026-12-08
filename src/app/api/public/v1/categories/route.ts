@@ -2,7 +2,7 @@
  * `GET /api/public/v1/categories` — catálogo de categorías del tenant, con su
  * conteo de señales.
  *
- * `LikedItem.category` es un String libre, NO una foreign key: el modelo puede
+ * `Signal.category` es un String libre, NO una foreign key: el modelo puede
  * proponer una categoría que todavía no está en el catálogo curado. Eso es una
  * feature (así se descubren categorías nuevas), no un bug — por eso salen aquí
  * marcadas con `inCatalog: false` en vez de omitirse.
@@ -47,7 +47,7 @@ async function handler(
         orderBy: { position: "asc" },
         select: { name: true, description: true, examples: true, position: true, isFallback: true },
       }),
-      tx.likedItem.groupBy({
+      tx.signal.groupBy({
         by: ["category"],
         where: withSignalVisibility({ orgRole }, { ownerId }),
         _count: { _all: true },

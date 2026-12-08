@@ -5,7 +5,7 @@
  * `owner_id`). El prefijo `user_` de las tablas es histórico.
  *
  * `reserveQuota` es la única forma correcta de gastar cupo: reserva ANTES de
- * pagar el costo real (una página de X, un item analizado), nunca después. Es
+ * pagar el costo real (un item analizado), nunca después. Es
  * atómica vía un `UPDATE ... WHERE used + n <= limit RETURNING` — dos
  * corridas concurrentes del mismo tenant no pueden las dos leer "me queda 1" y
  * las dos escribir de más; solo una gana la fila.
@@ -16,7 +16,7 @@
  */
 import type { TenantTx } from "@/lib/tenant-db";
 
-export type QuotaKind = "x_pages" | "analyze_items";
+export type QuotaKind = "analyze_items";
 
 /** Cuándo se reinician los contadores diarios de la cuota (00:00 UTC del día siguiente). */
 function nextWindowReset(from: Date): Date {
@@ -55,33 +55,26 @@ export async function reserveQuota(
     await tx.userQuota.updateMany({
       where: { ownerId, windowResetAt: quota.windowResetAt },
       data: {
-        xPagesUsedToday: 0,
         analyzeUsedToday: 0,
         windowResetAt: nextWindowReset(now),
       },
     });
   }
 
-  const reserved =
-    kind === "x_pages"
-      ? await tx.$queryRaw<Array<{ owner_id: string }>>`
-          UPDATE user_quotas
-          SET x_pages_used_today = x_pages_used_today + ${n}
-          WHERE owner_id = ${ownerId}
-            AND x_pages_used_today + ${n} <= x_pages_per_day
-          RETURNING owner_id`
-      : await tx.$queryRaw<Array<{ owner_id: string }>>`
-          UPDATE user_quotas
-          SET analyze_used_today = analyze_used_today + ${n}
-          WHERE owner_id = ${ownerId}
-            AND analyze_used_today + ${n} <= analyze_items_per_day
-          RETURNING owner_id`;
+  // Hoy hay un solo tipo de cupo; `kind` queda en la firma para el próximo.
+  void kind;
+  const reserved = await tx.$queryRaw<Array<{ owner_id: string }>>`
+    UPDATE user_quotas
+    SET analyze_used_today = analyze_used_today + ${n}
+    WHERE owner_id = ${ownerId}
+      AND analyze_used_today + ${n} <= analyze_items_per_day
+    RETURNING owner_id`;
 
   return reserved.length > 0;
 }
 
 /**
- * Registra una llamada externa simple (hoy solo las páginas de X). Las llamadas a
+ * Registra una llamada externa simple (hoy, el fetch de contenido). Las llamadas a
  * LLM/embeddings con tokens y latencia van por `recordProviderCall`
  * (src/lib/telemetry.ts), que abre su propia transacción.
  */
@@ -98,9 +91,8 @@ export async function recordUsage(
       ownerId,
       kind,
       units,
-      // Las filas viejas de X/fetch quedan etiquetadas por proveedor para el panel.
-      provider: kind === "x_page" ? "x" : kind === "fetch" ? "fetch" : null,
-      operation: kind === "x_page" || kind === "fetch" ? "other" : null,
+      provider: kind === "fetch" ? "fetch" : null,
+      operation: kind === "fetch" ? "other" : null,
       tokensIn: tokensIn ?? null,
       tokensOut: tokensOut ?? null,
     },

@@ -10,7 +10,7 @@ export function RetryFetchButton({ id }: { id: string }) {
 
   async function retry() {
     setState("running");
-    const res = await fetch(`/api/liked-items/${id}/refetch`, { method: "POST" }).catch(() => null);
+    const res = await fetch(`/api/signals/${id}/refetch`, { method: "POST" }).catch(() => null);
     if (res?.ok) {
       setState("ok");
       router.refresh();

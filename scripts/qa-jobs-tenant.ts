@@ -4,7 +4,7 @@
  *   npm run qa:jobs
  *
  * Crea dos tenants (organizaciones A y B, con `createOrganization`, que siembra
- * cuota y catálogo), les mete 3 liked_items a cada uno
+ * cuota y catálogo), les mete 3 señales a cada uno
  * (fetchStatus not_applicable, sin categoría) y levanta un servidor HTTP local que
  * imita /api/chat de Ollama: responde con una clasificación válida ("Otros"/"AI
  * News", que sí existen en el catálogo sembrado) cuando la llamada trae `format`
@@ -104,18 +104,21 @@ function startMockOllama(): Promise<{ port: number; close: () => Promise<void> }
 
 // --- Fixtures -------------------------------------------------------------------
 
-async function makeLikedItems(ownerId: string, label: string, count: number): Promise<void> {
+async function makeSignals(ownerId: string, label: string, count: number): Promise<void> {
   await withOwner(ownerId, async (tx) => {
     for (let i = 0; i < count; i++) {
-      await tx.likedItem.create({
+      // Contenido ya "leído" (fetchStatus success): los jobs de categorizar y
+      // analizar tienen texto con qué trabajar sin pasar por el fetch real.
+      await tx.signal.create({
         data: {
           ownerId,
-          tweetId: `qa-jobs:${label}:${i}:${randomUUID()}`,
-          authorHandle: `qa_${label}`,
-          tweetText: `Señal de prueba ${i} de ${label}: anuncian un modelo nuevo de IA con benchmarks mejores.`,
-          tweetUrl: `https://example.test/${label}/${i}`,
-          likedAt: new Date(),
-          fetchStatus: "not_applicable",
+          url: `https://example.test/qa-jobs/${label}/${i}/${randomUUID()}`,
+          domain: "example.test",
+          source: "single",
+          title: `Señal de prueba ${i} de ${label}`,
+          description: `Anuncian un modelo nuevo de IA con benchmarks mejores (${label}, ${i}).`,
+          fetchStatus: "success",
+          fetchedAt: new Date(),
         },
       });
     }
@@ -145,8 +148,8 @@ async function main() {
     const orgA = (await fx.createOrg("a")).orgId;
     const orgB = (await fx.createOrg("b")).orgId;
 
-    await makeLikedItems(orgA, "a", 3);
-    await makeLikedItems(orgB, "b", 3);
+    await makeSignals(orgA, "a", 3);
+    await makeSignals(orgB, "b", 3);
 
     // --- runCategorize solo para A ---
     const categorizeResult = await runCategorize(makeCtx(orgA, 60_000));
@@ -158,12 +161,12 @@ async function main() {
     );
 
     const categorizedA = await withOwner(orgA, (tx) =>
-      tx.likedItem.count({ where: { ownerId: orgA, category: { not: null } } }),
+      tx.signal.count({ where: { ownerId: orgA, category: { not: null } } }),
     );
     check("los 3 items de A quedaron categorizados", categorizedA === 3, `quedaron ${categorizedA}`);
 
     const categorizedB = await withOwner(orgB, (tx) =>
-      tx.likedItem.count({ where: { ownerId: orgB, category: { not: null } } }),
+      tx.signal.count({ where: { ownerId: orgB, category: { not: null } } }),
     );
     check(
       "runCategorize(A) no tocó a B: sus 3 items siguen sin categoría",
@@ -184,7 +187,7 @@ async function main() {
     );
 
     const analyzedA = await withOwner(orgA, (tx) =>
-      tx.likedItem.findMany({
+      tx.signal.findMany({
         where: { ownerId: orgA },
         select: { tldr: true, impact: true, whyMatters: true },
       }),
@@ -196,7 +199,7 @@ async function main() {
     );
 
     const analyzedB = await withOwner(orgB, (tx) =>
-      tx.likedItem.findMany({
+      tx.signal.findMany({
         where: { ownerId: orgB },
         select: { tldr: true, impact: true, whyMatters: true },
       }),

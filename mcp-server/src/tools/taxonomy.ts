@@ -10,7 +10,7 @@
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { READ_ONLY, guarded, toolResult, type ToolContext } from "./context.js";
-import { formatCategories, formatDateTime, formatEstimatedDate, formatPestel } from "../format/shared.js";
+import { formatCategories, formatDate, formatDateTime, formatPestel } from "../format/shared.js";
 import { formatSignalCounts } from "../format/meta.js";
 import type { MetaDTO } from "../client/types.js";
 
@@ -41,12 +41,11 @@ function renderCorpusOverview(meta: MetaDTO): string {
     `- **Categorías**: ${counts.categories}`,
     `- **Snapshots**: ${counts.snapshots}`,
     "",
-    // `earliestLikedAt`/`latestLikedAt` salen de `likedAt`, que es ESTIMADO
-    // (ver glossary.ts:likedAt): se muestran con `~`, igual que en cualquier
-    // otra tool del servidor.
-    `- **Rango de fechas** (\`likedAt\`, estimado): ${
-      dateRange.earliestLikedAt && dateRange.latestLikedAt
-        ? `${formatEstimatedDate(dateRange.earliestLikedAt)} — ${formatEstimatedDate(dateRange.latestLikedAt)}`
+    // `earliestAddedAt`/`latestAddedAt` salen de `addedAt`: fecha EXACTA en que
+    // cada señal entró al banco, sin virgulilla.
+    `- **Rango de fechas** (\`addedAt\`, cuándo entraron al banco): ${
+      dateRange.earliestAddedAt && dateRange.latestAddedAt
+        ? `${formatDate(dateRange.earliestAddedAt)} — ${formatDate(dateRange.latestAddedAt)}`
         : "todavía no hay señales guardadas"
     }`,
     `- **Última corrida del grafo**: ${

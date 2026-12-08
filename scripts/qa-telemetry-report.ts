@@ -65,16 +65,15 @@ async function insert(orgId: string, evs: Ev[]) {
 async function item(orgId: string, over: { published?: Date; discarded?: boolean }) {
   const id = randomUUID();
   await withOwner(orgId, (tx) =>
-    tx.likedItem.create({
+    tx.signal.create({
       data: {
         id,
         ownerId: orgId,
-        tweetId: `manual:${id}`,
-        authorHandle: "qa.example.com",
-        tweetText: `QA señal ${id}`,
-        tweetUrl: "https://qa.example.com/x",
-        contentTitle: `Título QA ${id.slice(0, 6)}`,
-        likedAt: at("2027-01-01"),
+        url: `https://qa.example.com/x/${id}`,
+        domain: "qa.example.com",
+        source: "single",
+        title: `Título QA ${id.slice(0, 6)}`,
+        addedAt: at("2027-01-01"),
         publishStatus: over.published ? "published" : "pending",
         publishedAt: over.published ?? null,
         enrichDiscarded: over.discarded ?? false,

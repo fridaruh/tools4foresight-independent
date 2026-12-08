@@ -61,7 +61,7 @@
 ## 1. Introducción
 
 `/api/public/v1` es una API **HTTP, JSON, de solo lectura y multi-tenant** sobre el banco de
-señales de una persona: sus señales curadas (artículos y tweets guardados como indicios de
+señales de una persona: sus señales curadas (enlaces a artículos, informes y páginas guardados como indicios de
 futuro), los temas semánticos que forman entre ellas, los horizontes en los que caen, y la
 serie temporal de cómo todo eso cambia corrida a corrida.
 
@@ -112,13 +112,13 @@ los DTOs son la frontera de seguridad, no un formato de conveniencia.
 | `ownerId` en cualquier DTO | El identificador del dueño no sale nunca. Es lo que impide correlacionar bancos o enumerarlos desde fuera. |
 | `api_keys`, incluidos los hashes | Son credenciales. La tabla que resuelve la identidad no se expone jamás. |
 | `favorites`, `feedback`, `onboarding_emails` | Actividad privada de miembros identificables. |
-| `x_auth_tokens` | Credenciales de la API de X, aunque estén cifradas. |
 | `prompt_settings` | Prompts internos del sistema de análisis. |
-| `custom_field_definitions`, `liked_item_custom_fields` | Banco de trabajo privado del enriquecimiento: nombres libres que pueden contener notas internas. |
-| `x_auth_tokens`, `user_secrets` | Credenciales de terceros, cifradas en la base. |
-| La columna `embedding` (vector 768d) | 768 floats por señal; expone el modelo y no le sirve de nada a un agente. Todos los queries usan `select` explícito para no tocarla nunca. |
+| `custom_field_definitions`, `signal_custom_fields` | Banco de trabajo privado del enriquecimiento: nombres libres que pueden contener notas internas. |
+| `addedByUserId` | Id de la persona que cargó el enlace: identificador de cuenta, no contenido del banco. |
+| `bodyText` | Texto extraído del artículo (~8k caracteres): material de terceros a granel para el pipeline, no para el lector. |
+| La columna `embedding` (vector 1536d) | 1536 floats por señal; expone el modelo y no le sirve de nada a un agente. Todos los queries usan `select` explícito para no tocarla nunca. |
 | Cualquier fila de otro dueño | Garantizado por `withOwner(ownerId, …)` + RLS. Un id ajeno responde **404, nunca 403** (ver §6). |
-| `ingestion_cursor`, `like_rank`, `detectedAt`, `embeddingHash` | Fontanería de ingesta; sin valor para el lector y con información sobre el pipeline. |
+| `fetchStatus`, `fetchedAt`, `embeddingHash` | Fontanería del pipeline; sin valor para el lector y con información sobre su funcionamiento. |
 | `categorySource`, `pestelSource`, `tldrSource`, `impactSource`, `whyMattersSource`, `membersHash` | Metadatos de proceso interno. |
 
 ### 1.3 Base URL y versionado
@@ -265,13 +265,13 @@ Reglas:
 
 ### 3.2 Paginación por cursor
 
-La paginación es **keyset compuesto sobre `(likedAt, id)`**, con orden
-`ORDER BY liked_at DESC, id DESC`. Se eligió sobre offset porque `likedAt` es una
-estimación con empates frecuentes: un cursor de campo único se salta filas, y offset se
-desordena entre páginas cuando entra contenido nuevo. El par `(likedAt, id)` sí es un
-orden total y estable.
+La paginación es **keyset compuesto sobre `(addedAt, id)`**, con orden
+`ORDER BY added_at DESC, id DESC`. Se eligió sobre offset porque `addedAt` tiene empates
+frecuentes (una lista pegada o un CSV entran con la misma fecha): un cursor de campo único
+se salta filas, y offset se desordena entre páginas cuando entra contenido nuevo. El par
+`(addedAt, id)` sí es un orden total y estable.
 
-El cursor se serializa en **base64url** de la cadena `v1|<likedAt ISO>|<id>`:
+El cursor se serializa en **base64url** de la cadena `v1|<addedAt ISO>|<id>`:
 
 ```
 v1|2026-08-18T09:14:22.103Z|c7f3a914-20bc-4d4c-9c51-940f372e0d8a
@@ -295,7 +295,7 @@ v1|2026-08-18T09:14:22.103Z|c7f3a914-20bc-4d4c-9c51-940f372e0d8a
   (Decisión: el máximo **no** se recorta en silencio; se rechaza, para que un cliente
   mal calibrado se entere en vez de creer que recibió todo.)
 
-Los endpoints que ordenan por algo distinto de `likedAt` (`/themes?sort=vitality`, por
+Los endpoints que ordenan por algo distinto de `addedAt` (`/themes?sort=vitality`, por
 ejemplo) siguen usando el mismo cursor opaco: el servidor decide qué par de columnas
 serializa. El cliente no cambia nada.
 
@@ -309,24 +309,18 @@ serializa. El cliente no cambia nada.
   (`23:59:59.999Z`), para que `from=2026-08-01&to=2026-08-31` cubra agosto entero.
   Una fecha que no parsea → **400 `invalid_parameter`**.
 
-#### `likedAt` es una ESTIMACIÓN
+#### Las tres fechas de una señal
 
-La API de X **no expone cuándo ocurrió un like**, solo el orden. `likedAt` es una
-estimación acotada entre la fecha del tweet y el momento del polling que lo detectó.
-Por eso:
+Las tres son **exactas** y se presentan sin virgulilla:
 
-- **`likedAtEstimated` viene SIEMPRE con el valor literal `true`.** No es un booleano que
-  a veces sea `false`: es un recordatorio en el payload de que la fecha es aproximada.
-  Está tipado como el literal `true` a propósito.
-- `likedAtSource` dice cuánto se pudo acotar:
-  - `"tweet_date"` — solo se acotó con la fecha del tweet (ítems históricos, estimación más floja).
-  - `"ordered"` — además se acotó con la ventana entre corridas y el orden de likes (más ajustada).
-- **Convención de presentación**: quien renderice `likedAt` para una persona debe
-  anteponerle una virgulilla: `~18 ago 2026`. Nunca sin ella.
-- **`tweetCreatedAt` sí es exacta**: se deriva del snowflake ID del tweet, sin costo de API.
-  Se presenta **sin** virgulilla. Es `null` en señales de origen `manual` (no hay tweet detrás).
-- El resto de fechas del sistema (`publishedAt`, `takenAt`, `firstSeenAt`, `diedAt`,
-  `vitalityAt`, `contentPublishedAt`, `generatedAt`) son exactas.
+- **`addedAt`** — cuándo entró la señal al banco (o la fecha que traía el CSV). Es sobre la
+  que se ordena por defecto, sobre la que filtran `from`/`to` y la base de la vitalidad.
+- **`articlePublishedAt`** — la fecha del artículo según su metadata. `null` si el sitio no
+  la publica.
+- **`publishedAt`** — cuándo la curadora PUBLICÓ la señal en el banco (`publishStatus`). No
+  tiene que ver con el artículo.
+- El resto de fechas del sistema (`takenAt`, `firstSeenAt`, `diedAt`, `vitalityAt`,
+  `generatedAt`) también son exactas.
 
 ### 3.4 Cabeceras de respuesta y caché
 
@@ -486,8 +480,8 @@ curl -s "https://$T4F_HOST/api/public/v1/meta" \
     },
     "lastGraphRunAt": "2026-08-25T06:00:11.402Z",
     "dateRange": {
-      "earliestLikedAt": "2024-02-11T18:03:47.000Z",
-      "latestLikedAt": "2026-08-24T21:47:09.318Z"
+      "earliestAddedAt": "2024-02-11T18:03:47.000Z",
+      "latestAddedAt": "2026-08-24T21:47:09.318Z"
     },
     "domain": {
       "halfLifeDays": 30,
@@ -607,7 +601,7 @@ Lista paginada de las señales del banco, con filtros. Sin filtro de publicació
 |---|---|---|---|---|
 | `cursor` | string opaco | — | no | El `meta.nextCursor` de la página anterior, sin modificar. |
 | `limit` | int | `25` | no | `1..100` |
-| `q` | string | — | no | Busca, sin distinguir mayúsculas, en `tweetText`, `contentTitle`, `authorHandle`, `tldr` y `whyMatters`. Se recorta; vacío = sin filtro. |
+| `q` | string | — | no | Busca, sin distinguir mayúsculas, en `title`, `url`, `domain`, `notes`, `tldr` y `whyMatters`. Se recorta; vacío = sin filtro. |
 | `category` | lista de string | — | no | Nombres exactos de categoría (OR entre valores). Repetible o separada por coma. Alias aceptado: `categories`. |
 | `pestel` | lista de string | — | no | Claves de PESTEL: `political`, `economic`, `social`, `technological`, `environmental`, `legal`. Clave desconocida → 400. |
 | `horizon` | enum | — | no | `H1` \| `H2` \| `H3`. Filtra por el horizonte del tema al que pertenece la señal. |
@@ -615,11 +609,11 @@ Lista paginada de las señales del banco, con filtros. Sin filtro de publicació
 | `macroTheme` | uuid | — | no | Id de un `MacroCluster`. |
 | `status` | enum | `any` | no | `alive` \| `dead` \| `any` — estado del **tema** al que pertenece la señal. |
 | `publishStatus` | enum | `any` | no | `published` \| `pending` \| `any` — estado de curaduría de la **señal misma** (no confundir con `status`, que es del tema). `any` = no filtra nada: es el default porque el dueño ve su banco completo por defecto. |
-| `from` | fecha | — | no | Sobre `likedAt`, inclusivo. |
-| `to` | fecha | — | no | Sobre `likedAt`, inclusivo. |
+| `from` | fecha | — | no | Sobre `addedAt`, inclusivo. |
+| `to` | fecha | — | no | Sobre `addedAt`, inclusivo. |
 | `minVitality` | float | — | no | `>= 0`. Vitalidad mínima de la señal. Las señales con `vitality` null quedan fuera al usarlo. |
 | `orphans` | bool | `false` | no | `true` = solo señales sin tema (`clusterId` null). Incompatible con `theme`, `macroTheme`, `horizon` y `status` distinto de `any` → 400. |
-| `sort` | enum | `likedAt` | no | `likedAt` (más reciente primero) \| `vitality` (más viva primero). |
+| `sort` | enum | `addedAt` | no | `addedAt` (más reciente primero) \| `vitality` (más viva primero). |
 
 ```bash
 curl -s "https://$T4F_HOST/api/public/v1/signals?horizon=H2&pestel=legal,social&limit=2" \
@@ -631,14 +625,12 @@ curl -s "https://$T4F_HOST/api/public/v1/signals?horizon=H2&pestel=legal,social&
   "data": [
     {
       "id": "c7f3a914-20bc-4d4c-9c51-940f372e0d8a",
-      "source": "x_like",
+      "source": "single",
       "title": "El Parlamento Europeo aprueba el reglamento de agentes autónomos",
       "url": "https://www.euractiv.com/section/ai/news/ai-agents-liability-regulation-vote/",
-      "authorHandle": "melissa_heikkila",
-      "authorName": "Melissa Heikkilä",
-      "likedAt": "2026-08-18T09:14:22.103Z",
-      "likedAtEstimated": true,
-      "likedAtSource": "ordered",
+      "domain": "euractiv.com",
+      "addedAt": "2026-08-18T09:14:22.103Z",
+      "articlePublishedAt": null,
       "publishStatus": "published",
       "category": "Gobernanza y regulación",
       "pestel": ["social", "legal"],
@@ -654,14 +646,12 @@ curl -s "https://$T4F_HOST/api/public/v1/signals?horizon=H2&pestel=legal,social&
     },
     {
       "id": "9b21e0d4-5f7a-4c88-91b3-6ea0c4f27d15",
-      "source": "manual",
+      "source": "single",
       "title": "Cuando el asistente decide por ti: fricción y delegación en el trabajo del conocimiento",
       "url": "https://cacm.acm.org/opinion/when-the-assistant-decides/",
-      "authorHandle": "cacm.acm.org",
-      "authorName": null,
-      "likedAt": "2026-08-16T20:41:05.000Z",
-      "likedAtEstimated": true,
-      "likedAtSource": "tweet_date",
+      "domain": "cacm.acm.org",
+      "addedAt": "2026-08-16T20:41:05.000Z",
+      "articlePublishedAt": null,
       "publishStatus": "pending",
       "category": "Futuro del trabajo",
       "pestel": ["social", "legal"],
@@ -699,7 +689,7 @@ Ficha completa de una señal del banco.
 
 | Param | Tipo | Default | Oblig. | Validación |
 |---|---|---|---|---|
-| `id` (ruta) | uuid | — | **sí** | Id de un `LikedItem`. Si no existe **o es de otro dueño** → 404 (ver §6). |
+| `id` (ruta) | uuid | — | **sí** | Id de un `Signal`. Si no existe **o es de otro dueño** → 404 (ver §6). |
 
 ```bash
 curl -s "https://$T4F_HOST/api/public/v1/signals/c7f3a914-20bc-4d4c-9c51-940f372e0d8a" \
@@ -710,14 +700,12 @@ curl -s "https://$T4F_HOST/api/public/v1/signals/c7f3a914-20bc-4d4c-9c51-940f372
 {
   "data": {
     "id": "c7f3a914-20bc-4d4c-9c51-940f372e0d8a",
-    "source": "x_like",
+    "source": "single",
     "title": "El Parlamento Europeo aprueba el reglamento de agentes autónomos",
     "url": "https://www.euractiv.com/section/ai/news/ai-agents-liability-regulation-vote/",
-    "authorHandle": "melissa_heikkila",
-    "authorName": "Melissa Heikkilä",
-    "likedAt": "2026-08-18T09:14:22.103Z",
-    "likedAtEstimated": true,
-    "likedAtSource": "ordered",
+    "domain": "euractiv.com",
+    "addedAt": "2026-08-18T09:14:22.103Z",
+    "articlePublishedAt": "2026-08-17T09:30:00.000Z",
     "publishStatus": "published",
     "category": "Gobernanza y regulación",
     "pestel": ["social", "legal"],
@@ -730,18 +718,9 @@ curl -s "https://$T4F_HOST/api/public/v1/signals/c7f3a914-20bc-4d4c-9c51-940f372
       "status": "alive",
       "horizon": "H2"
     },
-    "tweetId": "1957402219883110401",
-    "tweetText": "Se votó. La responsabilidad civil de los agentes de IA ya tiene texto, y la figura del \"operador desplegante\" va a cambiar cómo se compran estas herramientas. Mi análisis 👇 https://t.co/9KzQm1LpVt",
-    "tweetUrl": "https://x.com/melissa_heikkila/status/1957402219883110401",
-    "tweetCreatedAt": "2026-08-17T11:22:48.000Z",
-    "mediaUrls": [
-      "https://pbs.twimg.com/media/G1kQ8ZvXwAAr3nP.jpg"
-    ],
-    "contentUrl": "https://www.euractiv.com/section/ai/news/ai-agents-liability-regulation-vote/",
-    "contentTitle": "El Parlamento Europeo aprueba el reglamento de agentes autónomos",
-    "contentDescription": "El texto introduce la figura del operador desplegante y obliga a registros auditables de acciones autónomas con efectos jurídicos.",
-    "contentImageUrl": "https://www.euractiv.com/wp-content/uploads/sites/2/2026/08/ep-plenary-ai.jpg",
-    "contentPublishedAt": "2026-08-17T09:30:00.000Z",
+    "description": "El texto introduce la figura del operador desplegante y obliga a registros auditables de acciones autónomas con efectos jurídicos.",
+    "imageUrl": "https://www.euractiv.com/wp-content/uploads/sites/2/2026/08/ep-plenary-ai.jpg",
+    "notes": "Revisar junto con la directiva de responsabilidad por productos.",
     "categoryConfidence": 0.92,
     "categoryReasoning": "Voto parlamentario sobre un marco normativo específico de IA; encaja de lleno en gobernanza y regulación más que en futuro del trabajo.",
     "whyMatters": "Es la primera vez que un legislador define quién responde cuando un agente actúa solo. Fija el vocabulario con el que se van a escribir los contratos de software de los próximos años, y desplaza el riesgo del proveedor del modelo hacia quien lo despliega.",
@@ -777,14 +756,12 @@ curl -s "https://$T4F_HOST/api/public/v1/signals/c7f3a914-20bc-4d4c-9c51-940f372
     {
       "signal": {
         "id": "9b21e0d4-5f7a-4c88-91b3-6ea0c4f27d15",
-        "source": "manual",
+        "source": "single",
         "title": "Cuando el asistente decide por ti: fricción y delegación en el trabajo del conocimiento",
         "url": "https://cacm.acm.org/opinion/when-the-assistant-decides/",
-        "authorHandle": "cacm.acm.org",
-        "authorName": null,
-        "likedAt": "2026-08-16T20:41:05.000Z",
-        "likedAtEstimated": true,
-        "likedAtSource": "tweet_date",
+        "domain": "cacm.acm.org",
+        "addedAt": "2026-08-16T20:41:05.000Z",
+        "articlePublishedAt": null,
         "publishStatus": "pending",
         "category": "Futuro del trabajo",
         "pestel": ["social", "legal"],
@@ -804,14 +781,12 @@ curl -s "https://$T4F_HOST/api/public/v1/signals/c7f3a914-20bc-4d4c-9c51-940f372
     {
       "signal": {
         "id": "31a7c5be-0d92-4a60-8f74-b1e3d8c04a27",
-        "source": "x_like",
+        "source": "single",
         "title": "Auditoría de bitácoras: qué registra realmente un agente en producción",
         "url": "https://www.anthropic.com/research/agent-audit-logs",
-        "authorHandle": "simonw",
-        "authorName": "Simon Willison",
-        "likedAt": "2026-08-11T13:05:40.221Z",
-        "likedAtEstimated": true,
-        "likedAtSource": "ordered",
+        "domain": "anthropic.com",
+        "addedAt": "2026-08-11T13:05:40.221Z",
+        "articlePublishedAt": null,
         "publishStatus": "published",
         "category": "Gobernanza y regulación",
         "pestel": ["technological", "legal"],
@@ -974,10 +949,10 @@ Las señales que componen un tema.
 | `id` (ruta) | uuid | — | **sí** | Tema existente; si no → 404. |
 | `cursor` | string opaco | — | no | De `meta.nextCursor`. |
 | `limit` | int | `25` | no | `1..100` |
-| `sort` | enum | `vitality` | no | `vitality` \| `likedAt`. Siempre descendente. |
+| `sort` | enum | `vitality` | no | `vitality` \| `addedAt`. Siempre descendente. |
 
 ```bash
-curl -s "https://$T4F_HOST/api/public/v1/themes/4e9b1c72-8a30-4f11-b8d6-2c5a7e0d91f4/signals?sort=likedAt&limit=1" \
+curl -s "https://$T4F_HOST/api/public/v1/themes/4e9b1c72-8a30-4f11-b8d6-2c5a7e0d91f4/signals?sort=addedAt&limit=1" \
   -H "Authorization: Bearer AbC0dEf1GhI2jKl3MnO4pQr5StU6vWx7YzA8bCd9EfG"
 ```
 
@@ -986,14 +961,12 @@ curl -s "https://$T4F_HOST/api/public/v1/themes/4e9b1c72-8a30-4f11-b8d6-2c5a7e0d
   "data": [
     {
       "id": "c7f3a914-20bc-4d4c-9c51-940f372e0d8a",
-      "source": "x_like",
+      "source": "single",
       "title": "El Parlamento Europeo aprueba el reglamento de agentes autónomos",
       "url": "https://www.euractiv.com/section/ai/news/ai-agents-liability-regulation-vote/",
-      "authorHandle": "melissa_heikkila",
-      "authorName": "Melissa Heikkilä",
-      "likedAt": "2026-08-18T09:14:22.103Z",
-      "likedAtEstimated": true,
-      "likedAtSource": "ordered",
+      "domain": "euractiv.com",
+      "addedAt": "2026-08-18T09:14:22.103Z",
+      "articlePublishedAt": null,
       "publishStatus": "published",
       "category": "Gobernanza y regulación",
       "pestel": ["social", "legal"],
@@ -1411,7 +1384,7 @@ curl -s "https://$T4F_HOST/api/public/v1/categories" \
   exige esos campos y una propuesta no los tiene.)
 - Orden: primero las del catálogo por `position` ascendente, luego las propuestas por
   `signalCount` descendente.
-- `LikedItem.category` es un string libre, no una clave foránea; por eso existen las
+- `Signal.category` es un string libre, no una clave foránea; por eso existen las
   propuestas.
 - Las señales **sin categoría** (`category: null`) no producen una fila aquí. Para contarlas,
   se restan de `meta.counts.publishedSignals` (nombre heredado; ver §5) o se listan con `/signals`
@@ -1749,21 +1722,18 @@ export type HorizonKey = "H1" | "H2" | "H3";
 ```ts
 export type SignalSummaryDTO = {
   id: string;
-  /** x_like = lo trajo la ingesta de likes de X. manual = se pegó el enlace a mano. */
-  source: "x_like" | "manual";
-  /** contentTitle si existe; si no, los primeros 120 caracteres de tweetText. */
+  /** Por qué camino entró al banco: un enlace suelto, una lista pegada o un CSV. */
+  source: "single" | "list" | "csv";
+  /** `title` del artículo si existe; si no, la URL recortada a 120 caracteres. */
   title: string;
-  /** contentUrl si existe; si no, tweetUrl. El enlace que se le muestra a una persona. */
+  /** URL canónica: la identidad de la señal dentro del banco (única por organización). */
   url: string;
-  /** Handle de X sin @. En señales manuales, el dominio del enlace. */
-  authorHandle: string;
-  authorName: string | null;
-  /** ESTIMADA. Ver likedAtEstimated / likedAtSource y §3.3. */
-  likedAt: string;
-  /** Literal `true`, siempre. Recordatorio en el payload de que likedAt es aproximada. */
-  likedAtEstimated: true;
-  /** tweet_date = solo acotada por la fecha del tweet. ordered = además por el orden de likes. */
-  likedAtSource: "tweet_date" | "ordered";
+  /** Host de `url` sin `www.` (p. ej. `theverge.com`). */
+  domain: string;
+  /** EXACTA: cuándo entró la señal al banco (o la fecha que traía el CSV). Ver §3.3. */
+  addedAt: string;
+  /** Fecha del artículo según su metadata. null si el sitio no la publica. */
+  articlePublishedAt: string | null;
   /**
    * Estado de curaduría: `published` = la persona ya lo revisó; `pending` = todavía no.
    * NO es un filtro ni un permiso — es un dato, SIEMPRE presente (no opcional). El banco
@@ -1780,7 +1750,7 @@ export type SignalSummaryDTO = {
   tags: string[];
   /** Resumen de ~100 palabras de lo que trata la señal. */
   tldr: string | null;
-  /** Vitalidad de la señal en la última corrida: 0.5^(días desde likedAt / 30), reanimada
+  /** Vitalidad de la señal en la última corrida: 0.5^(días desde addedAt / 30), reanimada
       por vecinas recientes. null = nunca entró al grafo (sin embedding). */
   vitality: number | null;
   /** El tema al que pertenece. null = señal huérfana. */
@@ -1788,18 +1758,11 @@ export type SignalSummaryDTO = {
 };
 
 export type SignalDetailDTO = SignalSummaryDTO & {
-  /** Id del tweet. En señales manuales, un id sintético `manual:<uuid>`. */
-  tweetId: string;
-  tweetText: string;
-  tweetUrl: string;
-  /** EXACTA (derivada del snowflake id). null en señales manuales. Se muestra sin virgulilla. */
-  tweetCreatedAt: string | null;
-  mediaUrls: string[];
-  contentUrl: string | null;
-  contentTitle: string | null;
-  contentDescription: string | null;
-  contentImageUrl: string | null;
-  contentPublishedAt: string | null;
+  /** Descripción del artículo (og:description o equivalente). */
+  description: string | null;
+  imageUrl: string | null;
+  /** Nota libre de quien la agregó (o la columna de notas del CSV). */
+  notes: string | null;
   /** Confianza del clasificador, 0..1. Decimal de Prisma serializado como number. */
   categoryConfidence: number | null;
   /** Razón corta del modelo al clasificar; sirve para auditar mal-clasificaciones. */
@@ -1808,6 +1771,7 @@ export type SignalDetailDTO = SignalSummaryDTO & {
   whyMatters: string | null;
   /** Cómo puede cambiar esto el desarrollo de la IA y la interacción entre humanos. */
   impact: string | null;
+  /** Cuándo se PUBLICÓ en el banco (publishStatus). No es la fecha del artículo. */
   publishedAt: string | null;
   /** Momento de la corrida del grafo que calculó `vitality`. */
   vitalityAt: string | null;
@@ -1851,7 +1815,7 @@ export type ThemeSummaryDTO = {
   horizonSource: "auto" | "manual";
   /** Macro-tema al que pertenece. OJO: su id NO es estable entre corridas. */
   macroTheme: { id: string; name: string } | null;
-  /** likedAt de la señal más reciente del tema. */
+  /** addedAt de la señal más reciente del tema. */
   lastSignalAt: string | null;
 };
 
@@ -2061,8 +2025,8 @@ export type MetaDTO = {
   /** takenAt del snapshot más reciente. null si nunca corrió el grafo. */
   lastGraphRunAt: string | null;
   dateRange: {
-    earliestLikedAt: string | null;
-    latestLikedAt: string | null;
+    earliestAddedAt: string | null;
+    latestAddedAt: string | null;
   };
   /** Constantes EFECTIVAS en el servidor. No las quemes en el cliente: léelas de aquí. */
   domain: {
@@ -2188,7 +2152,7 @@ lectores distintos.
 Existe una regla de producto en tools4foresight: **nunca mostrarle a una persona el
 porcentaje de similitud entre dos señales**. Un "0.63" leído por un humano se interpreta
 como una medida precisa de algo, cuando en realidad es un coseno entre dos embeddings de
-768 dimensiones sobre textos resumidos por un modelo. Es precisión falsa: sugiere una
+1536 dimensiones sobre textos resumidos por un modelo. Es precisión falsa: sugiere una
 exactitud que el número no tiene, e invita a comparaciones que no significan nada
 ("este par tiene 4 puntos más que aquel").
 
@@ -2241,9 +2205,9 @@ Detalles que no se deducen del contrato y que hay que respetar en los route hand
 
 ### `select` explícito en TODOS los queries — nunca tocar `embedding`
 
-`LikedItem.embedding` es `Unsupported("vector(768)")`. Un `findMany` sin `select` no solo
+`Signal.embedding` es `Unsupported("vector(1536)")`. Un `findMany` sin `select` no solo
 arriesga filtrar el vector: **Prisma no sabe leer ese tipo** y el query puede fallar o
-traer basura. Todos los queries sobre `LikedItem` llevan un `select` explícito con los
+traer basura. Todos los queries sobre `Signal` llevan un `select` explícito con los
 campos exactos que necesita el DTO. Nunca `include` a ciegas, nunca spread de la fila de
 Prisma al JSON de respuesta. Es la regla que hace que la lista negra de §1.2 sea real y no
 una intención.
@@ -2255,7 +2219,7 @@ siempre y sin forma de desactivarlo. **Ese filtro desaparece**: la persona ve to
 
 Lo que ocupa su sitio, con la misma disciplina y mucho más peso, es el dueño: todo acceso a
 datos de tenant va dentro de `withOwner(ownerId, …)`, sobre tablas con RLS. Ningún handler
-construye su propio `where` sobre `LikedItem` sin pasar por ahí.
+construye su propio `where` sobre `Signal` sin pasar por ahí.
 
 `publishStatus` deja de ser un filtro fijo y pasa a ser un **campo del DTO**, expuesto
 además como filtro opcional de entrada: `?publishStatus=published|pending|any` en
@@ -2284,7 +2248,7 @@ Sus checks:
 | 4 | Ciclo de vida de la clave: crear, usar, revocar, y que la revocada deje de servir. |
 | 5 | Que el **proxy deje pasar `/api/public`**. Ese matcher es una línea que alguien puede "limpiar" sin enterarse de que deja al MCP entero devolviendo 401; este check existe para que se entere ahí. |
 | 6 | Que se vea el **banco completo**: publicadas y pendientes, sin filtro impuesto. |
-| 7 | **Paginación** sin repetidos ni saltos, con empates de `likedAt` (el caso que motiva el cursor compuesto de [§3.2](#32-paginación-por-cursor)). |
+| 7 | **Paginación** sin repetidos ni saltos, con empates de `addedAt` (el caso que motiva el cursor compuesto de [§3.2](#32-paginación-por-cursor)). |
 
 El `finally` borra los dos usuarios (el cascade se lleva su banco) y mata el `next dev`
 aunque un check reviente a la mitad: la base de desarrollo tiene datos reales y no puede
@@ -2375,7 +2339,7 @@ hay `PUBLISHED_ONLY`. Del resultado:
   extremos no estén en el conjunto que sobrevivió. Devolver una arista que apunta a un nodo
   que no viene en `nodes` rompe cualquier renderizador.
 - `select` explícito, con más razón que en ningún otro sitio: es el endpoint que más filas
-  de `LikedItem` toca.
+  de `Signal` toca.
 
 ### #17 `/snapshots/{id}` — cap duro de 5000 en `includeMembers`
 

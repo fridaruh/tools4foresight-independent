@@ -4,10 +4,11 @@
 import { PESTEL_BATCH_SIZE, pestelClassifyBatch, type PestelClassifyInput } from "@/lib/pestel-classify";
 import { budgetExceeded, type JobFn } from "@/lib/jobs/types";
 import { withOwner } from "@/lib/tenant-db";
+import { SIGNAL_TEXT_SELECT } from "@/lib/signal-text";
 
 /**
- * Solo se clasifican los likes de las ultimas 2 semanas (decision de Frida,
- * 2026-08-09): el histórico se queda como esta, "manual" por la migración que
+ * Solo se clasifican las señales que entraron al banco en las ultimas 2 semanas
+ * (decision de Frida, 2026-08-09; ventana sobre `addedAt`): el histórico se queda como esta, "manual" por la migración que
  * agregó pestel_source. Evita gastarle miles de llamadas al modelo a items que
  * nadie pidió reclasificar.
  */
@@ -21,15 +22,16 @@ export const runPestel: JobFn = async (ctx) => {
   const since = new Date(Date.now() - WINDOW_MS);
 
   const pending = await withOwner(ctx.ownerId, (tx) =>
-    tx.likedItem.findMany({
+    tx.signal.findMany({
       where: {
         ownerId: ctx.ownerId,
-        likedAt: { gte: since },
+        addedAt: { gte: since },
         pestel: { equals: [] },
         pestelSource: { not: "manual" },
+        fetchStatus: { not: "pending" }, // sin contenido todavía: ver jobs/categorize.ts
       },
-      orderBy: [{ likedAt: "desc" }],
-      select: { tweetId: true, tweetText: true, contentTitle: true, contentDescription: true },
+      orderBy: [{ addedAt: "desc" }],
+      select: SIGNAL_TEXT_SELECT,
       take: MAX_ITEMS_PER_RUN,
     }),
   );
@@ -58,12 +60,12 @@ export const runPestel: JobFn = async (ctx) => {
       const writes = await withOwner(ctx.ownerId, (tx) =>
         Promise.all(
           results.map((result) =>
-            tx.likedItem.updateMany({
+            tx.signal.updateMany({
               // El guard repite la condicion de la consulta: si el usuario edito el
               // item a mano mientras corria el job, su edicion gana.
               where: {
                 ownerId: ctx.ownerId,
-                tweetId: result.tweetId,
+                id: result.id,
                 pestel: { equals: [] },
                 pestelSource: { not: "manual" },
               },
@@ -87,12 +89,13 @@ export const runPestel: JobFn = async (ctx) => {
   }
 
   const remaining = await withOwner(ctx.ownerId, (tx) =>
-    tx.likedItem.count({
+    tx.signal.count({
       where: {
         ownerId: ctx.ownerId,
-        likedAt: { gte: since },
+        addedAt: { gte: since },
         pestel: { equals: [] },
         pestelSource: { not: "manual" },
+        fetchStatus: { not: "pending" }, // sin contenido todavía: ver jobs/categorize.ts
       },
     }),
   );

@@ -29,16 +29,16 @@
  *     `?publishStatus=pending` de un member da la lista vacía, nunca las pendientes.
  * ═════════════════════════════════════════════════════════════════════════════
  *
- * Reutiliza `buildWhere` de `src/lib/liked-items-query.ts` para no duplicar la
+ * Reutiliza `buildWhere` de `src/lib/signals-query.ts` para no duplicar la
  * lógica de búsqueda de texto y de categorías/PESTEL (ese archivo no se toca, y en
  * este repo tiene exactamente la misma forma que en el origen: `{ range, categories,
- * pestel, search }` -> `Prisma.LikedItemWhereInput`, sin noción de dueño). Se le pasa
+ * pestel, search }` -> `Prisma.SignalWhereInput`, sin noción de dueño). Se le pasa
  * `range: "all"` porque el rango real de fechas de la API pública son los parámetros
  * explícitos `from`/`to` (ISO), no los presets `week|month|6months` de la UI interna.
  */
 import type { Prisma } from "@/generated/prisma/client";
 import { PublicApiError } from "@/lib/public-api-auth";
-import { buildWhere } from "@/lib/liked-items-query";
+import { buildWhere } from "@/lib/signals-query";
 import { isHorizon, type HorizonKey } from "@/lib/horizons";
 import { pestelDimension } from "@/config/pestel";
 
@@ -46,7 +46,7 @@ import { pestelDimension } from "@/config/pestel";
 export type ThemeStatusFilter = "alive" | "dead" | "any";
 
 /**
- * Estado de publicación de la SEÑAL (`liked_items.publish_status`, cuyos únicos
+ * Estado de publicación de la SEÑAL (`signals.publish_status`, cuyos únicos
  * valores en el schema son `pending` —el default— y `published`).
  *
  * Va bajo el query param `publishStatus` y no bajo `status` a propósito: `status` ya
@@ -95,7 +95,7 @@ function splitParamValues(params: URLSearchParams, key: string): string[] {
 }
 
 /**
- * Cota de la búsqueda de texto. Cada `q` se convierte en cinco `ILIKE '%…%'`
+ * Cota de la búsqueda de texto. Cada `q` se convierte en seis `ILIKE '%…%'`
  * sobre columnas de texto sin índice trigram: no hay forma barata de que
  * Postgres descarte filas, así que el coste crece con la longitud del patrón
  * multiplicada por el corpus. 200 caracteres es más de lo que nadie busca a
@@ -240,7 +240,7 @@ export function publicFiltersFromSearchParams(params: URLSearchParams): PublicSi
  * Recordatorio, porque es exactamente aquí donde alguien lo agregaría: **sin
  * `ownerId`**. Ver el bloque de cabecera.
  */
-export function buildPublicWhere(filters: PublicSignalFilters): Prisma.LikedItemWhereInput {
+export function buildPublicWhere(filters: PublicSignalFilters): Prisma.SignalWhereInput {
   const base = buildWhere({
     range: "all",
     categories: filters.categories,
@@ -250,7 +250,7 @@ export function buildPublicWhere(filters: PublicSignalFilters): Prisma.LikedItem
     search: "",
   });
 
-  const clauses: Prisma.LikedItemWhereInput[] = [base];
+  const clauses: Prisma.SignalWhereInput[] = [base];
 
   if (filters.publishStatus !== "any") {
     clauses.push({ publishStatus: filters.publishStatus });
@@ -258,7 +258,7 @@ export function buildPublicWhere(filters: PublicSignalFilters): Prisma.LikedItem
 
   if (filters.from || filters.to) {
     clauses.push({
-      likedAt: {
+      addedAt: {
         ...(filters.from ? { gte: filters.from } : {}),
         ...(filters.to ? { lte: filters.to } : {}),
       },
@@ -269,9 +269,10 @@ export function buildPublicWhere(filters: PublicSignalFilters): Prisma.LikedItem
     const q = filters.search.trim();
     clauses.push({
       OR: [
-        { tweetText: { contains: q, mode: "insensitive" } },
-        { contentTitle: { contains: q, mode: "insensitive" } },
-        { authorHandle: { contains: q, mode: "insensitive" } },
+        { title: { contains: q, mode: "insensitive" } },
+        { url: { contains: q, mode: "insensitive" } },
+        { domain: { contains: q, mode: "insensitive" } },
+        { notes: { contains: q, mode: "insensitive" } },
         { tldr: { contains: q, mode: "insensitive" } },
         { whyMatters: { contains: q, mode: "insensitive" } },
       ],
@@ -324,7 +325,7 @@ export function publicThemeFiltersFromSearchParams(params: URLSearchParams): Pub
 }
 
 /**
- * `SemanticCluster` no tiene `publishStatus` propio (es de `LikedItem`), así que
+ * `SemanticCluster` no tiene `publishStatus` propio (es de `Signal`), así que
  * aquí no hay filtro de publicación que aplicar: solo los filtros que sí son
  * columnas del tema. Igual que arriba, sin `ownerId`.
  */

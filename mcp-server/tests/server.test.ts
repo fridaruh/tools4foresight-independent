@@ -94,9 +94,9 @@ describe("servidor MCP", () => {
       const result = await client.getPrompt({ name: prompt.name, arguments: args });
       const first = result.messages[0]?.content;
       const text = first && first.type === "text" ? first.text : "";
-      // Sin este bloque, el modelo tendría que deducir de la salida que la fecha
-      // es estimada y que un fósil no es un borrado. No lo deduce.
-      expect(text, `${prompt.name} no inyecta las reglas`).toContain("ESTIMACIÓN");
+      // Sin este bloque, el modelo tendría que deducir de la salida qué fecha es
+      // cuál y que un fósil no es un borrado. No lo deduce.
+      expect(text, `${prompt.name} no inyecta las reglas`).toContain("addedAt");
       expect(text, `${prompt.name} no advierte sobre el fósil`).toContain("FÓSIL");
     }
     await server.close();

@@ -27,7 +27,7 @@ export default async function CategoriasPage() {
     ownerId,
     async (tx) => {
       const overview = await getCategoriesOverview(tx, ownerId);
-      const lowConfidence = await tx.likedItem.findMany({
+      const lowConfidence = await tx.signal.findMany({
         where: { ownerId, ...visible, categoryConfidence: { lt: 0.6 }, categorySource: "auto" },
         orderBy: { categoryConfidence: "asc" },
         take: 15,
@@ -36,17 +36,18 @@ export default async function CategoriasPage() {
           category: true,
           categoryConfidence: true,
           categoryReasoning: true,
-          tweetText: true,
-          authorHandle: true,
+          title: true,
+          url: true,
+          domain: true,
         },
       });
-      const sourceRows = await tx.likedItem.findMany({
+      const sourceRows = await tx.signal.findMany({
         where: { ownerId, ...visible },
-        select: { source: true, authorHandle: true, contentUrl: true, tweetUrl: true },
+        select: { source: true, domain: true },
       });
       if (!isAdmin) {
         // getCategoriesOverview cuenta todo el banco; el lector solo ve lo publicado.
-        const grouped = await tx.likedItem.groupBy({
+        const grouped = await tx.signal.groupBy({
           by: ["category"],
           where: { ownerId, publishStatus: "published" },
           _count: { _all: true },
@@ -116,11 +117,13 @@ export default async function CategoriasPage() {
             {lowConfidence.map((item) => (
               <li key={item.id} className="rounded-lg border border-hairline bg-surface-1 p-3">
                 <div className="flex items-start justify-between gap-3">
-                  <p className="min-w-0 flex-1 text-sm text-ink line-clamp-2">{item.tweetText}</p>
+                  <p className="min-w-0 flex-1 break-words text-sm text-ink line-clamp-2">
+                    {item.title?.trim() || item.url}
+                  </p>
                   <CategoryBadge category={item.category} />
                 </div>
                 <p className="mt-1 text-xs text-ink-tertiary">
-                  @{item.authorHandle} ·{" "}
+                  {item.domain} ·{" "}
                   {item.categoryConfidence !== null
                     ? `${Math.round(Number(item.categoryConfidence) * 100)}% de confianza`
                     : "sin confianza"}

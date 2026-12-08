@@ -76,7 +76,7 @@
 *(`src/tools/signals.ts`)*
 
 Una **señal** es una pieza de contenido curado guardada como indicio de futuro: un
-tweet o un artículo con su TL;DR, por qué importa e impacto. Estas cuatro tools
+enlace (artículo, informe, página) con su TL;DR, por qué importa e impacto. Estas cuatro tools
 son la puerta de entrada al contenido concreto detrás del mapa.
 
 ### `list_signals`
@@ -85,23 +85,23 @@ Lista las señales del banco con filtros combinables (categoría, PESTEL, horizo
 tema, rango de fechas, vitalidad mínima, huérfanas). Es la tool genérica de listado
 — para buscar un término concreto, ver `search_signals`.
 
-> Lista las señales de TU BANCO (artículos y tweets curados) con filtros. Una *señal* es una pieza de contenido guardada como indicio de futuro, con TL;DR, por qué importa e impacto. La fecha `likedAt` es una ESTIMACIÓN, no un dato: preséntala siempre con `~` (ej. «~25 ago 2026»). Devuelve una página; si `hasMore` es true, vuelve a llamar con el `cursor` que te dio.
+> Lista las señales de TU BANCO (enlaces curados: artículos, informes, páginas) con filtros. Una *señal* es una pieza de contenido guardada como indicio de futuro, con TL;DR, por qué importa e impacto. `addedAt` es la fecha EXACTA en que entró al banco y `articlePublishedAt` la del artículo (puede faltar). Devuelve una página; si `hasMore` es true, vuelve a llamar con el `cursor` que te dio.
 
 **Parámetros**
 
 | Parámetro | Tipo | Obligatorio | Default | Qué hace |
 |---|---|---|---|---|
-| `q` | string | no | — | Búsqueda de texto sobre título, texto, TL;DR y "por qué importa". |
+| `q` | string | no | — | Búsqueda de texto sobre título, URL, dominio, nota, TL;DR y "por qué importa". |
 | `category` | string[] | no | — | Filtra por una o más categorías (OR entre valores). |
 | `pestel` | string[] | no | — | Filtra por dimensiones PESTEL (`political`, `economic`, `social`, `technological`, `environmental`, `legal`). |
 | `horizon` | `"H1"\|"H2"\|"H3"` | no | — | Solo señales cuyo tema esté en este horizonte. |
 | `theme_id` | string | no | — | Solo señales de este tema. |
 | `macro_theme_id` | string | no | — | Solo señales de este macro-tema. |
-| `from` | string | no | — | Desde esta fecha (`YYYY-MM-DD` o ISO), sobre `likedAt`. |
+| `from` | string | no | — | Desde esta fecha (`YYYY-MM-DD` o ISO), sobre `addedAt` (cuándo entró al banco). |
 | `to` | string | no | — | Hasta esta fecha (`YYYY-MM-DD` o ISO), inclusive. |
 | `min_vitality` | number | no | — | Vitalidad mínima. La vitalidad decae con el tiempo: `0.5^(días/30)`. |
 | `orphans_only` | boolean | no | — | Solo señales sin tema asignado. |
-| `sort` | `"likedAt"\|"vitality"` | no | `likedAt` | Orden (más reciente primero por defecto). |
+| `sort` | `"addedAt"\|"vitality"` | no | `addedAt` | Orden (más reciente primero por defecto). |
 | `limit` | integer | no | `25` | Cuántas traer (1-100). Fuera de rango es un error, no se recorta. |
 | `cursor` | string | no | — | Cursor opaco de la página anterior. No lo construyas a mano. |
 
@@ -121,8 +121,9 @@ tema, rango de fechas, vitalidad mínima, huérfanas). Es la tool genérica de l
 ### El Parlamento Europeo aprueba el reglamento de agentes autónomos
 
 - **id**: `c7f3a914-20bc-4d4c-9c51-940f372e0d8a`
-- **Autor**: Melissa Heikkilä (@melissa_heikkila)
-- **Guardado**: ~18 ago 2026
+- **Fuente**: euractiv.com
+- **Agregada al banco**: 18 ago 2026
+- **Publicación del artículo**: 17 ago 2026
 - **Categoría**: Gobernanza y regulación
 - **PESTEL**: social, legal
 - **Vitalidad**: 0.87 (casi extinta)
@@ -138,8 +139,8 @@ https://www.euractiv.com/section/ai/news/ai-agents-liability-regulation-vote/
 ### Cuando el asistente decide por ti: fricción y delegación en el trabajo del conocimiento
 
 - **id**: `9b21e0d4-5f7a-4c88-91b3-6ea0c4f27d15`
-- **Autor**: @cacm.acm.org
-- **Guardado**: ~16 ago 2026
+- **Fuente**: cacm.acm.org
+- **Agregada al banco**: 16 ago 2026
 - **Categoría**: Futuro del trabajo
 - **PESTEL**: social, legal
 - **Vitalidad**: 0.74 (apagándose)
@@ -202,8 +203,9 @@ Búsqueda de texto libre sobre título, texto original, TL;DR y "por qué import
 ### El Parlamento Europeo aprueba el reglamento de agentes autónomos
 
 - **id**: `c7f3a914-20bc-4d4c-9c51-940f372e0d8a`
-- **Autor**: Melissa Heikkilä (@melissa_heikkila)
-- **Guardado**: ~18 ago 2026
+- **Fuente**: euractiv.com
+- **Agregada al banco**: 18 ago 2026
+- **Publicación del artículo**: 17 ago 2026
 - **Categoría**: Gobernanza y regulación
 - **PESTEL**: social, legal
 - **Vitalidad**: 0.87 (casi extinta)
@@ -235,9 +237,9 @@ partiendo de una señal ya localizada.
 ### `get_signal`
 
 Ficha completa de una señal: TL;DR, por qué importa, impacto, categoría, PESTEL,
-vitalidad, tema y procedencia exacta del tweet.
+vitalidad, tema, descripción del artículo y nota de quien la agregó.
 
-> Ficha completa de una señal: TL;DR, por qué importa, impacto en el desarrollo de la IA y en la interacción entre humanos, categoría, dimensiones PESTEL, vitalidad y el tema al que pertenece. La fecha `likedAt` es estimada (muéstrala con `~`); `tweetCreatedAt` sí es exacta.
+> Ficha completa de una señal: TL;DR, por qué importa, impacto en el desarrollo de la IA y en la interacción entre humanos, categoría, dimensiones PESTEL, vitalidad y el tema al que pertenece, además de la descripción del artículo y la nota de quien la agregó. Las fechas son exactas: `addedAt` (entró al banco), `articlePublishedAt` (el artículo) y `publishedAt` (se publicó en el banco).
 
 **Parámetros**
 
@@ -257,8 +259,9 @@ vitalidad, tema y procedencia exacta del tweet.
 ### El Parlamento Europeo aprueba el reglamento de agentes autónomos
 
 - **id**: `c7f3a914-20bc-4d4c-9c51-940f372e0d8a`
-- **Autor**: Melissa Heikkilä (@melissa_heikkila)
-- **Guardado**: ~18 ago 2026
+- **Fuente**: euractiv.com
+- **Agregada al banco**: 18 ago 2026
+- **Publicación del artículo**: 17 ago 2026
 - **Categoría**: Gobernanza y regulación
 - **PESTEL**: social, legal
 - **Vitalidad**: 0.87 (casi extinta)
@@ -269,6 +272,15 @@ El Parlamento Europeo votó a favor de extender el marco de responsabilidad civi
 los agentes de IA que ejecutan acciones en nombre de una persona...
 
 https://www.euractiv.com/section/ai/news/ai-agents-liability-regulation-vote/
+
+**Descripción del artículo**
+
+La votación extiende la responsabilidad civil a los agentes de IA desplegados por
+terceros...
+
+**Nota de quien la agregó**
+
+Revisar junto con la directiva de responsabilidad por productos.
 
 **Por qué importa**
 
@@ -282,9 +294,7 @@ Si el riesgo legal recae en quien despliega y no en quien fabrica el modelo, las
 organizaciones van a exigir agentes que expliquen y registren cada acción antes
 que agentes que actúen más rápido...
 
-- **Fuente**: like en X
-- **Tweet publicado**: 17 ago 2026
-- **Tweet**: https://x.com/melissa_heikkila/status/1957402219883110401
+- **Cómo entró**: enlace agregado suelto
 - **Vecinos semánticos**: 11
 - **Revisada**: 19 ago 2026
 ```
@@ -295,9 +305,10 @@ que agentes que actúen más rápido...
 {
   "data": {
     "id": "c7f3a914-20bc-4d4c-9c51-940f372e0d8a",
-    "likedAt": "2026-08-18T09:14:22.103Z",
-    "likedAtEstimated": true,
-    "tweetCreatedAt": "2026-08-17T11:22:48.000Z",
+    "url": "https://www.euractiv.com/section/ai/news/ai-agents-liability-regulation-vote/",
+    "domain": "euractiv.com",
+    "addedAt": "2026-08-18T09:14:22.103Z",
+    "articlePublishedAt": "2026-08-17T11:22:48.000Z",
     "vitality": 0.87,
     "publishStatus": "published",
     "neighborCount": 11
@@ -339,14 +350,14 @@ Las señales semánticamente más cercanas a una dada, según el grafo de simili
 - **id**: `9b21e0d4-5f7a-4c88-91b3-6ea0c4f27d15`
 - **Cercanía**: fuerte
 - **Tema**: Responsabilidad legal de los agentes autónomos (vivo, H2 · en transición)
-- **Guardado**: ~16 ago 2026
+- **Agregada al banco**: 16 ago 2026
 
 ### Auditoría de bitácoras: qué registra realmente un agente en producción
 
 - **id**: `31a7c5be-0d92-4a60-8f74-b1e3d8c04a27`
 - **Cercanía**: media
 - **Tema**: Responsabilidad legal de los agentes autónomos (vivo, H2 · en transición)
-- **Guardado**: ~11 ago 2026
+- **Agregada al banco**: 11 ago 2026
 ```
 
 Nótese: **ni un `%` ni un decimal de similitud aparecen en este markdown** — es una
@@ -417,7 +428,7 @@ Lista los temas con filtros. Por defecto solo trae temas vivos.
 - **Tamaño**: 14 señales
 - **Vitalidad**: 4.12 (viva)
 - **Macro-tema**: Gobernanza de sistemas que actúan solos
-- **Última señal**: ~18 ago 2026
+- **Última señal**: 18 ago 2026
 
 Señales sobre quién responde cuando un sistema de IA actúa por cuenta propia:
 marcos regulatorios, bitácoras auditables, seguros y contratos de despliegue.
@@ -429,7 +440,7 @@ marcos regulatorios, bitácoras auditables, seguros y contratos de despliegue.
 - **Horizonte**: H2 · en transición
 - **Tamaño**: 11 señales
 - **Vitalidad**: 3.48 (viva)
-- **Última señal**: ~21 ago 2026
+- **Última señal**: 21 ago 2026
 
 El costo eléctrico y térmico de entrenar e inferir aparece como restricción de
 diseño: contratos de generación, ubicación de centros de datos y modelos más
@@ -485,7 +496,7 @@ Ficha completa de un tema: linaje y los cuatro indicadores.
 - **Tamaño**: 14 señales
 - **Vitalidad**: 4.12 (viva)
 - **Macro-tema**: Gobernanza de sistemas que actúan solos
-- **Última señal**: ~18 ago 2026
+- **Última señal**: 18 ago 2026
 
 Señales sobre quién responde cuando un sistema de IA actúa por cuenta propia:
 marcos regulatorios, bitácoras auditables, seguros y contratos de despliegue.
@@ -527,21 +538,21 @@ infiere una tendencia de un solo `get_theme`.
 
 Las señales que componen un tema (su membresía actual).
 
-> Las señales que componen un tema (su membresía actual), ordenadas por vitalidad o por fecha de like. Úsala para leer el contenido concreto detrás de un tema, no solo sus indicadores agregados. La fecha `likedAt` de cada señal es una ESTIMACIÓN: preséntala siempre con `~`.
+> Las señales que componen un tema (su membresía actual), ordenadas por vitalidad o por fecha en que entraron al banco (`addedAt`, exacta). Úsala para leer el contenido concreto detrás de un tema, no solo sus indicadores agregados.
 
 **Parámetros**
 
 | Parámetro | Tipo | Obligatorio | Default | Qué hace |
 |---|---|---|---|---|
 | `theme_id` | string | **sí** | — | El id del tema. |
-| `sort` | `"vitality"\|"likedAt"` | no | `vitality` | Orden, siempre descendente. |
+| `sort` | `"vitality"\|"addedAt"` | no | `vitality` | Orden, siempre descendente. |
 | `limit` | integer | no | `25` | Cuántas traer (1-100). |
 | `cursor` | string | no | — | Cursor opaco de la página anterior. No lo construyas a mano. |
 
 **Ejemplo de entrada**
 
 ```json
-{ "theme_id": "4e9b1c72-8a30-4f11-b8d6-2c5a7e0d91f4", "sort": "likedAt", "limit": 1 }
+{ "theme_id": "4e9b1c72-8a30-4f11-b8d6-2c5a7e0d91f4", "sort": "addedAt", "limit": 1 }
 ```
 
 **Ejemplo de salida** — `content`:
@@ -550,8 +561,9 @@ Las señales que componen un tema (su membresía actual).
 ### El Parlamento Europeo aprueba el reglamento de agentes autónomos
 
 - **id**: `c7f3a914-20bc-4d4c-9c51-940f372e0d8a`
-- **Autor**: Melissa Heikkilä (@melissa_heikkila)
-- **Guardado**: ~18 ago 2026
+- **Fuente**: euractiv.com
+- **Agregada al banco**: 18 ago 2026
+- **Publicación del artículo**: 17 ago 2026
 - **Categoría**: Gobernanza y regulación
 - **PESTEL**: social, legal
 - **Vitalidad**: 0.87 (casi extinta)
@@ -967,7 +979,7 @@ modelo.
 - **Categorías**: 4
 - **Snapshots**: 214
 
-- **Rango de fechas** (`likedAt`, estimado): ~4 mar 2026 — ~25 ago 2026
+- **Rango de fechas** (`addedAt`, cuándo entraron al banco): 4 mar 2026 — 25 ago 2026
 - **Última corrida del grafo**: 25 ago 2026, 06:00 UTC
 
 **Constantes del modelo**
@@ -1321,8 +1333,8 @@ Notas de implementación relevantes:
 arriba no hagan ya, y el servidor sigue siendo de solo lectura de punta a punta.
 Lo que aporta cada prompt es un **guion**: el orden correcto de llamadas para una
 pregunta que se repite, para que cada persona (o cada sesión) no lo reinvente. Los
-seis inyectan primero el mismo bloque fijo de reglas del dominio (`likedAt` con
-`~`, "fósil" no "eliminado", `strength` no `score` al redactar, ids de macro-tema
+seis inyectan primero el mismo bloque fijo de reglas del dominio (qué fecha es
+cuál —`addedAt`, `articlePublishedAt`, `publishedAt`—, "fósil" no "eliminado", `strength` no `score` al redactar, ids de macro-tema
 no estables, `publishStatus` es un dato y no un filtro, y consultar
 `explain_foresight_term` ante la duda) y después la secuencia de pasos específica.
 
@@ -1376,12 +1388,10 @@ Reglas de presentación que atraviesan todas las tools, centralizadas en
 `src/format/shared.ts` para que no se escriban de dos formas distintas en dos
 sitios:
 
-- **`~` en toda fecha `likedAt`** (y en cualquier fecha derivada de ella, como
-  `lastSignalAt` de un tema): `~25 ago 2026`, nunca sin la virgulilla. La API de X
-  no expone cuándo ocurrió un like, solo el orden — `likedAt` es una estimación
-  acotada, y el `~` es el recordatorio permanente de esa incertidumbre.
-  `tweetCreatedAt` y `publishedAt` (la fecha de revisión), en cambio, sí son exactas y se muestran **sin**
-  `~` (`formatDate`, no `formatEstimatedDate`).
+- **Fechas exactas, sin `~`**: `addedAt` (cuándo entró la señal al banco, y
+  `lastSignalAt` de un tema, que deriva de ella), `articlePublishedAt` (la del
+  artículo) y `publishedAt` (cuándo se publicó en el banco) son datos exactos y
+  se muestran como `25 ago 2026` (`formatDate`). No hay que confundirlas entre sí.
 - **"fósil" en vez de "muerto"**: un tema con `status: 'dead'` se presenta siempre
   como "fósil" (`formatThemeStatus`). Nunca "eliminado", nunca "muerto" a secas —
   ambos sugieren un borrado que no ocurrió: el tema conserva id, nombre, historia

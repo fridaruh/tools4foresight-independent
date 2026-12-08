@@ -56,8 +56,8 @@ export default async function HorizontesPage() {
         orderBy: { snapshot: { takenAt: "asc" } },
         select: { clusterId: true, vitality: true, snapshot: { select: { takenAt: true } } },
       }),
-      tx.likedItem.count({ where: { publishStatus: "published", embeddedAt: { not: null }, clusterId: null } }),
-      tx.likedItem.count({ where: { publishStatus: "published", embeddedAt: null } }),
+      tx.signal.count({ where: { publishStatus: "published", embeddedAt: { not: null }, clusterId: null } }),
+      tx.signal.count({ where: { publishStatus: "published", embeddedAt: null } }),
     ]);
   });
 

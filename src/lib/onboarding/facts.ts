@@ -5,7 +5,7 @@
  * checkbox que el usuario palomeaba. Aquí no. Las tareas que dejan rastro en la
  * base se preguntan a la base, así que la guía dice la verdad aunque el usuario
  * nunca toque un checkbox — y no se puede "completar" el onboarding sin haber
- * conectado X de verdad.
+ * cargado enlaces de verdad.
  *
  * Se lee una vez por request en `src/app/layout.tsx` (Server Component) y viaja
  * al provider como prop. Las acciones del usuario ya llaman a `router.refresh()`,
@@ -29,17 +29,15 @@ import { withOwner } from "@/lib/tenant-db";
 export async function getOnboardingFacts(ownerId: string): Promise<OnboardingFacts> {
   try {
     return await withOwner(ownerId, async (tx) => {
-      const [xToken, itemCount, publishedCount, clusters, snapshots] =
+      const [itemCount, publishedCount, clusters, snapshots] =
         await Promise.all([
-          tx.xAuthToken.findFirst({ where: { userId: ownerId }, select: { id: true } }),
-          tx.likedItem.count({ where: { ownerId } }),
-          tx.likedItem.count({ where: { ownerId, publishStatus: "published" } }),
+          tx.signal.count({ where: { ownerId } }),
+          tx.signal.count({ where: { ownerId, publishStatus: "published" } }),
           tx.semanticCluster.count({ where: { ownerId } }),
           tx.graphSnapshot.count({ where: { ownerId } }),
         ]);
 
       return {
-        xConnected: Boolean(xToken),
         itemCount,
         publishedCount,
         // Un tema o un snapshot: cualquiera de los dos prueba que el grafo ya

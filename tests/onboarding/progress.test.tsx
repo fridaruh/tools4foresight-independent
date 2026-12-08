@@ -53,10 +53,10 @@ describe("isTaskDone", () => {
   });
 
   it("las acciones con fact se dan por hechas desde los datos reales", async () => {
-    setup(facts({ xConnected: true, itemCount: 3 }));
+    setup(facts({ itemCount: 3 }));
     await waitFor(() => expect(txt("ready")).toBe("true"));
 
-    // sistema:action + catalogo:action
+    // sistema:action + catalogo:action (las dos se verifican con itemCount)
     expect(txt("progress")).toBe("2/13");
     expect(txt("x")).toBe("true");
     expect(txt("grafo")).toBe("false");

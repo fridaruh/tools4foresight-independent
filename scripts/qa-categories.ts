@@ -5,7 +5,7 @@
  *
  * Crea un tenant (una organización, con `createOrganization`, que siembra el
  * catálogo de plantilla: AI News, ..., Movies,
- * Otros con `isFallback`), le mete 4 `liked_items` (2 "AI News" + 1 "Otros",
+ * Otros con `isFallback`), le mete 4 señales (`signals`) (2 "AI News" + 1 "Otros",
  * las tres `category_source = 'auto'`, más 1 "AI News" `category_source =
  * 'manual'`) y ejercita las funciones puras de `src/lib/category-service.ts`
  * directamente sobre `withOwner` — sin pasar por HTTP, que es el punto de
@@ -20,7 +20,7 @@
  *      conserva la suya.
  *   5. setFallback en otra categoría: solo esa queda `isFallback`.
  *
- * Al final borra la organización de prueba (cascade se lleva categories/liked_items)
+ * Al final borra la organización de prueba (cascade se lleva categories/signals)
  * y su persona admin, y cierra la conexión.
  */
 import "dotenv/config";
@@ -53,55 +53,51 @@ async function main() {
   try {
     const { orgId: ownerId } = await fx.createOrg("cats");
 
-    // --- Fixtures: 4 liked_items -------------------------------------------
+    // --- Fixtures: 4 señales -------------------------------------------------
     await withOwner(ownerId, async (tx) => {
-      await tx.likedItem.create({
+      await tx.signal.create({
         data: {
           ownerId,
-          tweetId: `qa-cats:1:${randomUUID()}`,
-          authorHandle: "qa_cats",
-          tweetText: "Un laboratorio anuncia su nuevo modelo insignia.",
-          tweetUrl: "https://example.test/1",
-          likedAt: new Date(),
+          url: `https://example.test/1/${randomUUID()}`,
+          domain: "example.test",
+          source: "single",
+          title: "Un laboratorio anuncia su nuevo modelo insignia.",
           fetchStatus: "not_applicable",
           category: "AI News",
           categorySource: "auto",
         },
       });
-      await tx.likedItem.create({
+      await tx.signal.create({
         data: {
           ownerId,
-          tweetId: `qa-cats:2:${randomUUID()}`,
-          authorHandle: "qa_cats",
-          tweetText: "Otra noticia de un lanzamiento de IA.",
-          tweetUrl: "https://example.test/2",
-          likedAt: new Date(),
+          url: `https://example.test/2/${randomUUID()}`,
+          domain: "example.test",
+          source: "single",
+          title: "Otra noticia de un lanzamiento de IA.",
           fetchStatus: "not_applicable",
           category: "AI News",
           categorySource: "auto",
         },
       });
-      await tx.likedItem.create({
+      await tx.signal.create({
         data: {
           ownerId,
-          tweetId: `qa-cats:3:${randomUUID()}`,
-          authorHandle: "qa_cats",
-          tweetText: "Recordatorio de que hoy es martes.",
-          tweetUrl: "https://example.test/3",
-          likedAt: new Date(),
+          url: `https://example.test/3/${randomUUID()}`,
+          domain: "example.test",
+          source: "single",
+          title: "Recordatorio de que hoy es martes.",
           fetchStatus: "not_applicable",
           category: "Otros",
           categorySource: "auto",
         },
       });
-      await tx.likedItem.create({
+      await tx.signal.create({
         data: {
           ownerId,
-          tweetId: `qa-cats:4:${randomUUID()}`,
-          authorHandle: "qa_cats",
-          tweetText: "Este lo corregí a mano y lo dejé en AI News.",
-          tweetUrl: "https://example.test/4",
-          likedAt: new Date(),
+          url: `https://example.test/4/${randomUUID()}`,
+          domain: "example.test",
+          source: "single",
+          title: "Este lo corregí a mano y lo dejé en AI News.",
           fetchStatus: "not_applicable",
           category: "AI News",
           categorySource: "manual",
@@ -122,12 +118,12 @@ async function main() {
       );
 
       const renamed = await withOwner(ownerId, (tx) =>
-        tx.likedItem.count({ where: { ownerId, category: "Noticias IA" } }),
+        tx.signal.count({ where: { ownerId, category: "Noticias IA" } }),
       );
       check("renombrar 'AI News' -> 'Noticias IA' actualiza los 3 items", renamed === 3, `quedaron ${renamed}`);
 
       const staleName = await withOwner(ownerId, (tx) =>
-        tx.likedItem.count({ where: { ownerId, category: "AI News" } }),
+        tx.signal.count({ where: { ownerId, category: "AI News" } }),
       );
       check("ya no queda ningún item con el nombre viejo", staleName === 0, `quedaron ${staleName}`);
     }
@@ -181,12 +177,12 @@ async function main() {
     check("recategorizeAuto reporta 3 items tocados", recatCount === 3, `reportó ${recatCount}`);
 
     const nullAfterRecat = await withOwner(ownerId, (tx) =>
-      tx.likedItem.count({ where: { ownerId, category: null, categorySource: "auto" } }),
+      tx.signal.count({ where: { ownerId, category: null, categorySource: "auto" } }),
     );
     check("los 3 items 'auto' quedaron sin categoría", nullAfterRecat === 3, `quedaron ${nullAfterRecat}`);
 
     const manualSurvives = await withOwner(ownerId, (tx) =>
-      tx.likedItem.count({ where: { ownerId, categorySource: "manual", category: { not: null } } }),
+      tx.signal.count({ where: { ownerId, categorySource: "manual", category: { not: null } } }),
     );
     check("el item 'manual' conserva su categoría", manualSurvives === 1, `quedaron ${manualSurvives}`);
 

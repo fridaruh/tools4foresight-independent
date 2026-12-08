@@ -29,21 +29,23 @@ export function formatLongDate(date: Date | string | null): string {
   return longDateFormatter.format(new Date(date));
 }
 
+const SOURCE_LABELS: Record<string, string> = {
+  single: "enlace suelto",
+  list: "lista de enlaces",
+  csv: "CSV",
+};
+
+/** Cómo entró la señal al banco, en palabras (`single` → "enlace suelto"). */
+export function sourceLabel(source: string): string {
+  return SOURCE_LABELS[source] ?? source;
+}
+
 /**
- * Texto del tooltip de la fecha del like. La X API no expone cuando ocurrio el
- * like (ver PLAN 1.4), asi que la fecha que mostramos es una estimacion y hay que
- * decirlo donde se muestra, no solo en la documentacion.
+ * Tooltip de la fecha en que la señal entró al banco. Es exacta (se guarda al
+ * agregarla), así que no lleva `~`; lo que sí conviene decir es por dónde entró.
  */
-export function likedAtTooltip(likedAt: Date | string, source: string): string {
-  const fecha = formatLongDate(likedAt);
-  if (source === "manual") {
-    // Aqui no hay nada que estimar: es cuando se pego el enlace.
-    return `Lo agregaste a mano el ${fecha}.`;
-  }
-  if (source === "ordered") {
-    return `Le diste like alrededor del ${fecha}. X no expone la fecha exacta del like; esta es una estimación acotada entre la sincronización anterior y la actual.`;
-  }
-  return `Aproximadamente el ${fecha}. X no expone la fecha exacta del like; para este item se usa la fecha de publicación del tweet como referencia.`;
+export function addedAtTooltip(addedAt: Date | string, source: string): string {
+  return `Entró al banco el ${formatLongDate(addedAt)} (${sourceLabel(source)}).`;
 }
 
 export function truncate(text: string, maxLength: number): string {

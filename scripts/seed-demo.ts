@@ -5,8 +5,8 @@
  *
  * Crea (o recrea) `demo@individual.local` con una contraseña conocida, una
  * organización de demo con esa persona como `org_admin` (el tenant es la
- * ORGANIZACIÓN desde la Fase 1) y le siembra un banco COMPLETO y creíble: X conectada, 43 señales (40 de likes +
- * 3 enlaces manuales) con categoría, PESTEL, TL;DR, impacto y por qué importa,
+ * ORGANIZACIÓN desde la Fase 1) y le siembra un banco COMPLETO y creíble: 43 señales
+ * (enlaces que entraron sueltos, en lista o por CSV, con su nota) con categoría, PESTEL, TL;DR, impacto y por qué importa,
  * 18 publicadas con embedding sintético y un grafo ya corrido con tres temas.
  * Con eso, las seis pantallas de la app se ven pobladas y las capturas enseñan
  * "así se usa" en vez de estados vacíos.
@@ -25,9 +25,8 @@
  * membresía + cuota + catálogo de categorías), igual que lo haría la platform
  * admin.
  *
- * NADA de esto es un secreto real: el token de X es una cadena inventada que se
- * cifra con token-crypto para que las columnas tengan la forma correcta. Nunca
- * poner aquí una credencial de verdad.
+ * Nunca poner aquí una credencial de verdad: lo único "secreto" es la contraseña
+ * de la persona de demo, que es pública a propósito.
  *
  * El grafo: se corre `runGraph` contra un mock local de Ollama (misma técnica que
  * scripts/qa-graph-tenant.ts) en vez de contra ollama.com. Es más robusto (no
@@ -52,8 +51,7 @@ import { prisma } from "../src/lib/prisma";
 import { withOwner, withPlatformBypass, type TenantTx } from "../src/lib/tenant-db";
 import { createOrganization } from "../src/lib/organizations";
 import { auth } from "../src/lib/auth";
-import { encryptToken } from "../src/lib/token-crypto";
-import { MANUAL_SOURCE, MANUAL_LIKED_AT_SOURCE } from "../src/lib/manual-link";
+import { domainOf, type SignalSource } from "../src/lib/signal-input";
 import type { JobContext } from "../src/lib/jobs/types";
 
 export const DEMO_EMAIL = "demo@individual.local";
@@ -67,7 +65,6 @@ const EMBED_DIMS = 1536;
 const GROUPS = 3;
 
 const DAY_MS = 86_400_000;
-const TWITTER_EPOCH_MS = 1288834974657n;
 
 // ---------------------------------------------------------------------------
 // Utilidades
@@ -81,12 +78,6 @@ function daysAgo(days: number, hour = 10, minute = 0): Date {
   return d;
 }
 
-/** Id de tweet con la forma real: snowflake con la época de Twitter. */
-function snowflakeFor(date: Date, seq: number): string {
-  const ms = BigInt(date.getTime()) - TWITTER_EPOCH_MS;
-  return ((ms << 22n) | BigInt(seq % 4_194_304)).toString();
-}
-
 function log(message: string): void {
   console.log(message);
 }
@@ -98,9 +89,8 @@ function log(message: string): void {
 type Group = 0 | 1 | 2;
 
 type DemoItem = {
-  handle: string;
-  author: string;
-  text: string;
+  /** Nota libre de quien la agregó (la columna `notes`). */
+  notes: string;
   url: string;
   title: string;
   description: string;
@@ -112,7 +102,7 @@ type DemoItem = {
   whyMatters: string;
   /** Si está definido, la señal se publica y entra al grafo en ese grupo. */
   group?: Group;
-  /** Días atrás del like (se reparten en la ventana de 60 días). */
+  /** Días atrás en que entró al banco (se reparten en la ventana de 60 días). */
   age: number;
 };
 
@@ -126,9 +116,7 @@ type DemoItem = {
 const DEMO_ITEMS: DemoItem[] = [
   // ── Grupo 0 · Agentes y tool use ──────────────────────────────────────────
   {
-    handle: "swyx",
-    author: "shawn @swyx",
-    text: "El salto de este año no es el modelo, es el harness: agentes que planean, llaman herramientas, se equivocan y se corrigen solos dentro del mismo loop.",
+    notes: "El salto de este año no es el modelo, es el harness: agentes que planean, llaman herramientas, se equivocan y se corrigen solos dentro del mismo loop.",
     url: "https://www.anthropic.com/engineering/building-effective-agents",
     title: "Building effective agents",
     description:
@@ -145,9 +133,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 3,
   },
   {
-    handle: "simonw",
-    author: "Simon Willison",
-    text: "Llevo una semana dándole acceso a mi terminal a un agente con permisos acotados. La parte interesante no es lo que hace bien: es lo que hace cuando se topa con un error inesperado.",
+    notes: "Llevo una semana dándole acceso a mi terminal a un agente con permisos acotados. La parte interesante no es lo que hace bien: es lo que hace cuando se topa con un error inesperado.",
     url: "https://simonwillison.net/2026/agent-tool-use-notes/",
     title: "Notas sobre agentes con acceso a herramientas reales",
     description:
@@ -164,9 +150,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 7,
   },
   {
-    handle: "karpathy",
-    author: "Andrej Karpathy",
-    text: "El modelo ya no es el producto. El producto es el entorno: qué herramientas ve, qué memoria conserva y cómo se le corta cuando se va por la tangente.",
+    notes: "El modelo ya no es el producto. El producto es el entorno: qué herramientas ve, qué memoria conserva y cómo se le corta cuando se va por la tangente.",
     url: "https://www.youtube.com/watch?v=agentic-loops-2026",
     title: "Loops agénticos: por qué el contexto pesa más que los parámetros",
     description:
@@ -183,9 +167,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 11,
   },
   {
-    handle: "_akhaliq",
-    author: "AK",
-    text: "Nuevo paper: agentes que aprenden a usar herramientas nuevas leyendo su documentación, sin fine-tuning. 61% de éxito en APIs que nunca vieron.",
+    notes: "Nuevo paper: agentes que aprenden a usar herramientas nuevas leyendo su documentación, sin fine-tuning. 61% de éxito en APIs que nunca vieron.",
     url: "https://arxiv.org/abs/2603.04821",
     title: "Learning tool use from documentation alone",
     description:
@@ -202,9 +184,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 16,
   },
   {
-    handle: "emollick",
-    author: "Ethan Mollick",
-    text: "Le pedimos a 200 profesionales que resolvieran su trabajo con un agente. Lo revelador: los que mejor resultado obtuvieron fueron los que más lo interrumpieron.",
+    notes: "Le pedimos a 200 profesionales que resolvieran su trabajo con un agente. Lo revelador: los que mejor resultado obtuvieron fueron los que más lo interrumpieron.",
     url: "https://www.oneusefulthing.org/p/agentes-y-supervision-humana",
     title: "Supervisar a un agente es una habilidad, no un trámite",
     description:
@@ -221,9 +201,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 22,
   },
   {
-    handle: "swyx",
-    author: "shawn @swyx",
-    text: "MCP se comió el ecosistema en un año. Ya no discutimos si hay un protocolo común de herramientas: discutimos quién escribe los servidores.",
+    notes: "MCP se comió el ecosistema en un año. Ya no discutimos si hay un protocolo común de herramientas: discutimos quién escribe los servidores.",
     url: "https://github.com/modelcontextprotocol/servers",
     title: "modelcontextprotocol/servers",
     description:
@@ -242,9 +220,7 @@ const DEMO_ITEMS: DemoItem[] = [
 
   // ── Grupo 1 · Open-source y modelos locales ───────────────────────────────
   {
-    handle: "hardmaru",
-    author: "hardmaru",
-    text: "Los pesos abiertos ya no van un año atrás: van un trimestre. Y para la mayoría de las tareas de producción, un trimestre no se nota.",
+    notes: "Los pesos abiertos ya no van un año atrás: van un trimestre. Y para la mayoría de las tareas de producción, un trimestre no se nota.",
     url: "https://huggingface.co/blog/open-weights-gap-2026",
     title: "La brecha entre pesos abiertos y modelos cerrados se cierra",
     description:
@@ -261,9 +237,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 5,
   },
   {
-    handle: "simonw",
-    author: "Simon Willison",
-    text: "Corriendo un modelo de 30B en la laptop, sin red, respondiendo en 40 tokens/s. Hace dos años esto era una demo de conferencia.",
+    notes: "Corriendo un modelo de 30B en la laptop, sin red, respondiendo en 40 tokens/s. Hace dos años esto era una demo de conferencia.",
     url: "https://ollama.com/blog/local-inference-2026",
     title: "Inferencia local: lo que cabe hoy en una laptop",
     description:
@@ -280,9 +254,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 9,
   },
   {
-    handle: "ylecun",
-    author: "Yann LeCun",
-    text: "Publicar pesos no es filantropía: es la única forma conocida de que miles de personas encuentren los fallos que tu equipo de 50 no va a encontrar.",
+    notes: "Publicar pesos no es filantropía: es la única forma conocida de que miles de personas encuentren los fallos que tu equipo de 50 no va a encontrar.",
     url: "https://arxiv.org/abs/2602.11934",
     title: "Open weights as a safety mechanism",
     description:
@@ -299,9 +271,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 14,
   },
   {
-    handle: "rasbt",
-    author: "Sebastian Raschka",
-    text: "Guía completa de fine-tuning con LoRA en una sola GPU de 24 GB, con los números de memoria de cada paso. Sin humo.",
+    notes: "Guía completa de fine-tuning con LoRA en una sola GPU de 24 GB, con los números de memoria de cada paso. Sin humo.",
     url: "https://github.com/rasbt/LLMs-from-scratch",
     title: "LLMs from scratch — fine-tuning eficiente",
     description:
@@ -318,9 +288,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 20,
   },
   {
-    handle: "dotcsv",
-    author: "Carlos Santana",
-    text: "Probé los tres modelos abiertos del mes en el mismo banco de pruebas en español. El resultado no es el que esperaba: el más pequeño gana en instrucciones largas.",
+    notes: "Probé los tres modelos abiertos del mes en el mismo banco de pruebas en español. El resultado no es el que esperaba: el más pequeño gana en instrucciones largas.",
     url: "https://www.youtube.com/watch?v=modelos-abiertos-espanol",
     title: "Modelos abiertos en español: comparativa del mes",
     description:
@@ -337,9 +305,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 26,
   },
   {
-    handle: "jeremyphoward",
-    author: "Jeremy Howard",
-    text: "La cuantización de 4 bits dejó de costar calidad medible en tareas de resumen y extracción. Eso es la mitad del hardware para el mismo trabajo.",
+    notes: "La cuantización de 4 bits dejó de costar calidad medible en tareas de resumen y extracción. Eso es la mitad del hardware para el mismo trabajo.",
     url: "https://huggingface.co/blog/quantization-quality-2026",
     title: "Cuantización de 4 bits: dónde sí y dónde no cuesta calidad",
     description:
@@ -358,9 +324,7 @@ const DEMO_ITEMS: DemoItem[] = [
 
   // ── Grupo 2 · Regulación y gobernanza de IA ───────────────────────────────
   {
-    handle: "mmitchell_ai",
-    author: "Margaret Mitchell",
-    text: "Entran en vigor las obligaciones de transparencia para modelos de propósito general. Lo importante no es la multa: es que por primera vez hay que documentar los datos.",
+    notes: "Entran en vigor las obligaciones de transparencia para modelos de propósito general. Lo importante no es la multa: es que por primera vez hay que documentar los datos.",
     url: "https://digital-strategy.ec.europa.eu/en/policies/ai-act-gpai-obligations",
     title: "Obligaciones de transparencia para modelos de propósito general",
     description:
@@ -377,9 +341,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 2,
   },
   {
-    handle: "random_walker",
-    author: "Arvind Narayanan",
-    text: "Las evaluaciones de riesgo que están presentando las empresas se parecen sospechosamente entre sí. Cuando el regulador no define el método, el método lo define la consultora.",
+    notes: "Las evaluaciones de riesgo que están presentando las empresas se parecen sospechosamente entre sí. Cuando el regulador no define el método, el método lo define la consultora.",
     url: "https://www.ft.com/content/ai-risk-assessments-convergence",
     title: "Las evaluaciones de riesgo de IA convergen hacia la plantilla",
     description:
@@ -396,9 +358,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 8,
   },
   {
-    handle: "emollick",
-    author: "Ethan Mollick",
-    text: "El borrador de reglas sobre contenido generado no distingue entre 'lo escribió una IA' y 'lo revisó una persona'. Esa distinción es todo el problema.",
+    notes: "El borrador de reglas sobre contenido generado no distingue entre 'lo escribió una IA' y 'lo revisó una persona'. Esa distinción es todo el problema.",
     url: "https://www.theverge.com/2026/ai-disclosure-rules-draft",
     title: "El borrador de reglas de divulgación de contenido generado",
     description:
@@ -415,9 +375,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 15,
   },
   {
-    handle: "mmitchell_ai",
-    author: "Margaret Mitchell",
-    text: "Primera sentencia que trata los datos de entrenamiento como una cadena de suministro con responsabilidad solidaria. Vale la pena leerla entera.",
+    notes: "Primera sentencia que trata los datos de entrenamiento como una cadena de suministro con responsabilidad solidaria. Vale la pena leerla entera.",
     url: "https://www.nytimes.com/2026/03/ai-training-data-ruling.html",
     title: "Una sentencia trata los datos de entrenamiento como cadena de suministro",
     description:
@@ -434,9 +392,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 21,
   },
   {
-    handle: "random_walker",
-    author: "Arvind Narayanan",
-    text: "Un regulador acaba de pedir acceso al log de decisiones de un sistema automatizado. La empresa no lo tenía. Ese es el estado real de la gobernanza hoy.",
+    notes: "Un regulador acaba de pedir acceso al log de decisiones de un sistema automatizado. La empresa no lo tenía. Ese es el estado real de la gobernanza hoy.",
     url: "https://www.wired.com/story/ai-audit-logs-regulator/",
     title: "Cuando el regulador pide el log y no existe",
     description:
@@ -453,9 +409,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 30,
   },
   {
-    handle: "dotcsv",
-    author: "Carlos Santana",
-    text: "Resumen de las tres propuestas regulatorias que están sobre la mesa en Latinoamérica. Ninguna copia a Europa, y eso es más interesante de lo que suena.",
+    notes: "Resumen de las tres propuestas regulatorias que están sobre la mesa en Latinoamérica. Ninguna copia a Europa, y eso es más interesante de lo que suena.",
     url: "https://www.oecd.org/digital/ai-policy-latam-2026.pdf",
     title: "Tres marcos de gobernanza de IA en Latinoamérica",
     description:
@@ -474,9 +428,7 @@ const DEMO_ITEMS: DemoItem[] = [
 
   // ── Pendientes (no publicadas): pueblan la cola de Análisis ───────────────
   {
-    handle: "levelsio",
-    author: "Pieter Levels",
-    text: "Cinco productos, un solo servidor, cero empleados. La foto de la cuenta de infraestructura de este mes: 61 dólares.",
+    notes: "Cinco productos, un solo servidor, cero empleados. La foto de la cuenta de infraestructura de este mes: 61 dólares.",
     url: "https://techcrunch.com/2026/03/solo-founders-ai-stack/",
     title: "El stack del fundador en solitario en 2026",
     description:
@@ -492,9 +444,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 1,
   },
   {
-    handle: "GergelyOrosz",
-    author: "Gergely Orosz",
-    text: "Encuesta a 1.200 ingenieros: el 71% usa asistentes a diario y el 44% dice que revisa menos el código de sus compañeros que hace un año.",
+    notes: "Encuesta a 1.200 ingenieros: el 71% usa asistentes a diario y el 44% dice que revisa menos el código de sus compañeros que hace un año.",
     url: "https://newsletter.pragmaticengineer.com/p/ai-code-review-2026",
     title: "Qué le pasó a la revisión de código",
     description:
@@ -510,9 +460,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 4,
   },
   {
-    handle: "karpathy",
-    author: "Andrej Karpathy",
-    text: "Nuevo modelo multimodal disponible en la API desde hoy. Lo interesante está en el precio por imagen, no en el benchmark.",
+    notes: "Nuevo modelo multimodal disponible en la API desde hoy. Lo interesante está en el precio por imagen, no en el benchmark.",
     url: "https://openai.com/index/multimodal-api-update/",
     title: "Actualización de la API multimodal",
     description:
@@ -528,9 +476,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 6,
   },
   {
-    handle: "hardmaru",
-    author: "hardmaru",
-    text: "Los centros de datos de IA ya consumen más electricidad que algunos países medianos. El gráfico de la proyección a 2030 da vértigo.",
+    notes: "Los centros de datos de IA ya consumen más electricidad que algunos países medianos. El gráfico de la proyección a 2030 da vértigo.",
     url: "https://www.nature.com/articles/ai-datacenter-energy-2026",
     title: "El consumo eléctrico de los centros de datos de IA",
     description:
@@ -546,9 +492,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 10,
   },
   {
-    handle: "simonw",
-    author: "Simon Willison",
-    text: "Una librería de 300 líneas para hacer búsquedas semánticas sobre SQLite. Sin servidor, sin índice externo, sin dependencias.",
+    notes: "Una librería de 300 líneas para hacer búsquedas semánticas sobre SQLite. Sin servidor, sin índice externo, sin dependencias.",
     url: "https://github.com/asg017/sqlite-vec",
     title: "sqlite-vec",
     description:
@@ -564,9 +508,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 12,
   },
   {
-    handle: "swyx",
-    author: "shawn @swyx",
-    text: "Las evaluaciones se están volviendo el verdadero producto de las empresas de IA aplicada. Nadie compra un prompt; compran la garantía de que no se rompe.",
+    notes: "Las evaluaciones se están volviendo el verdadero producto de las empresas de IA aplicada. Nadie compra un prompt; compran la garantía de que no se rompe.",
     url: "https://www.latent.space/p/evals-as-product",
     title: "Las evaluaciones como producto",
     description:
@@ -582,9 +524,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 13,
   },
   {
-    handle: "emollick",
-    author: "Ethan Mollick",
-    text: "Un estudio con 3.000 estudiantes: los que usaron un tutor con IA mejoraron, pero solo cuando el tutor se negaba a dar la respuesta directa.",
+    notes: "Un estudio con 3.000 estudiantes: los que usaron un tutor con IA mejoraron, pero solo cuando el tutor se negaba a dar la respuesta directa.",
     url: "https://www.nature.com/articles/ai-tutoring-rct-2026",
     title: "Tutoría con IA: el efecto depende de que no responda",
     description:
@@ -600,9 +540,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 17,
   },
   {
-    handle: "dotcsv",
-    author: "Carlos Santana",
-    text: "Explico en 12 minutos por qué la generación de vídeo pasó de curiosidad a herramienta de producción este trimestre.",
+    notes: "Explico en 12 minutos por qué la generación de vídeo pasó de curiosidad a herramienta de producción este trimestre.",
     url: "https://www.youtube.com/watch?v=video-gen-produccion",
     title: "Generación de vídeo: de la curiosidad a la producción",
     description:
@@ -618,9 +556,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 18,
   },
   {
-    handle: "GergelyOrosz",
-    author: "Gergely Orosz",
-    text: "El mercado laboral de ingeniería se partió en dos: junior en caída libre, senior con experiencia en sistemas distribuidos disputadísimo.",
+    notes: "El mercado laboral de ingeniería se partió en dos: junior en caída libre, senior con experiencia en sistemas distribuidos disputadísimo.",
     url: "https://newsletter.pragmaticengineer.com/p/tech-job-market-2026",
     title: "El mercado laboral técnico se parte en dos",
     description:
@@ -636,9 +572,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 23,
   },
   {
-    handle: "_akhaliq",
-    author: "AK",
-    text: "Paper del día: memoria de largo plazo para agentes usando compresión jerárquica del historial. 100k turnos sin degradación.",
+    notes: "Paper del día: memoria de largo plazo para agentes usando compresión jerárquica del historial. 100k turnos sin degradación.",
     url: "https://arxiv.org/abs/2602.09117",
     title: "Hierarchical memory compression for long-horizon agents",
     description:
@@ -654,9 +588,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 24,
   },
   {
-    handle: "rasbt",
-    author: "Sebastian Raschka",
-    text: "Escribí una explicación visual de la atención con ventana deslizante. Si nunca te cuadró por qué funciona, empieza por aquí.",
+    notes: "Escribí una explicación visual de la atención con ventana deslizante. Si nunca te cuadró por qué funciona, empieza por aquí.",
     url: "https://magazine.sebastianraschka.com/p/sliding-window-attention",
     title: "Atención con ventana deslizante, explicada visualmente",
     description:
@@ -672,9 +604,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 27,
   },
   {
-    handle: "ylecun",
-    author: "Yann LeCun",
-    text: "Predecir el siguiente token nunca fue el objetivo, era el andamio. El siguiente paso son modelos del mundo, y ya hay resultados.",
+    notes: "Predecir el siguiente token nunca fue el objetivo, era el andamio. El siguiente paso son modelos del mundo, y ya hay resultados.",
     url: "https://deepmind.google/discover/blog/world-models-2026/",
     title: "Modelos del mundo: primeros resultados fuera del laboratorio",
     description:
@@ -690,9 +620,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 28,
   },
   {
-    handle: "mmitchell_ai",
-    author: "Margaret Mitchell",
-    text: "Publicamos la tarjeta de modelo con las limitaciones que encontramos, incluidas las que no supimos arreglar. Ojalá se vuelva costumbre.",
+    notes: "Publicamos la tarjeta de modelo con las limitaciones que encontramos, incluidas las que no supimos arreglar. Ojalá se vuelva costumbre.",
     url: "https://huggingface.co/blog/model-cards-limitations",
     title: "Tarjetas de modelo que documentan lo que no funciona",
     description:
@@ -708,9 +636,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 31,
   },
   {
-    handle: "karpathy",
-    author: "Andrej Karpathy",
-    text: "Hackathon de agentes el mes que viene, presencial y sin patrocinios de laboratorios. La lista de mentores está muy bien.",
+    notes: "Hackathon de agentes el mes que viene, presencial y sin patrocinios de laboratorios. La lista de mentores está muy bien.",
     url: "https://lu.ma/agent-hackathon-2026",
     title: "Hackathon de agentes autónomos",
     description:
@@ -726,9 +652,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 33,
   },
   {
-    handle: "swyx",
-    author: "shawn @swyx",
-    text: "Conferencia de ingeniería de IA: las charlas ya no son sobre modelos, son sobre operación. Buena señal de madurez del campo.",
+    notes: "Conferencia de ingeniería de IA: las charlas ya no son sobre modelos, son sobre operación. Buena señal de madurez del campo.",
     url: "https://www.ai.engineer/summit",
     title: "AI Engineer Summit",
     description:
@@ -744,9 +668,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 36,
   },
   {
-    handle: "simonw",
-    author: "Simon Willison",
-    text: "Recordatorio incómodo: si tu agente puede leer correo y navegar, alguien puede escribirte un correo que reprograme a tu agente.",
+    notes: "Recordatorio incómodo: si tu agente puede leer correo y navegar, alguien puede escribirte un correo que reprograme a tu agente.",
     url: "https://simonwillison.net/2026/prompt-injection-still-unsolved/",
     title: "La inyección de prompts sigue sin resolverse",
     description:
@@ -762,9 +684,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 38,
   },
   {
-    handle: "hardmaru",
-    author: "hardmaru",
-    text: "Colección de arte generativo entrenada solo con obras de dominio público. El resultado es más interesante que el debate que provocó.",
+    notes: "Colección de arte generativo entrenada solo con obras de dominio público. El resultado es más interesante que el debate que provocó.",
     url: "https://www.theverge.com/2026/public-domain-generative-art",
     title: "Arte generativo entrenado solo con dominio público",
     description:
@@ -780,9 +700,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 43,
   },
   {
-    handle: "emollick",
-    author: "Ethan Mollick",
-    text: "La adopción de IA en empresas se parece a la del correo electrónico: años de nada aparente y después todo a la vez.",
+    notes: "La adopción de IA en empresas se parece a la del correo electrónico: años de nada aparente y después todo a la vez.",
     url: "https://www.oneusefulthing.org/p/curva-de-adopcion-empresarial",
     title: "La curva de adopción empresarial no es gradual",
     description:
@@ -798,9 +716,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 46,
   },
   {
-    handle: "levelsio",
-    author: "Pieter Levels",
-    text: "Documentales sobre la carrera de los chips: tres estrenos este año y ninguno explica bien la parte de litografía.",
+    notes: "Documentales sobre la carrera de los chips: tres estrenos este año y ninguno explica bien la parte de litografía.",
     url: "https://www.theverge.com/2026/chip-documentaries-review",
     title: "Los documentales de la carrera de los chips",
     description:
@@ -816,9 +732,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 49,
   },
   {
-    handle: "GergelyOrosz",
-    author: "Gergely Orosz",
-    text: "Post mortem de una caída de seis horas causada por un cambio de configuración automatizado. Vale por un curso entero de fiabilidad.",
+    notes: "Post mortem de una caída de seis horas causada por un cambio de configuración automatizado. Vale por un curso entero de fiabilidad.",
     url: "https://github.com/danluu/post-mortems",
     title: "Colección de post mortems públicos",
     description:
@@ -834,9 +748,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 52,
   },
   {
-    handle: "dotcsv",
-    author: "Carlos Santana",
-    text: "Las stablecoins ya mueven más volumen de liquidación transfronteriza que algunas redes bancarias regionales. Dato para tenerlo presente.",
+    notes: "Las stablecoins ya mueven más volumen de liquidación transfronteriza que algunas redes bancarias regionales. Dato para tenerlo presente.",
     url: "https://www.ft.com/content/stablecoin-settlement-volume-2026",
     title: "El volumen de liquidación en stablecoins supera a redes bancarias regionales",
     description:
@@ -852,9 +764,7 @@ const DEMO_ITEMS: DemoItem[] = [
     age: 55,
   },
   {
-    handle: "_akhaliq",
-    author: "AK",
-    text: "Dataset abierto de 40 millones de artículos científicos con texto completo y licencia clara. Esto sí mueve la aguja.",
+    notes: "Dataset abierto de 40 millones de artículos científicos con texto completo y licencia clara. Esto sí mueve la aguja.",
     url: "https://huggingface.co/datasets/open-science-corpus",
     title: "Corpus abierto de literatura científica",
     description:
@@ -871,7 +781,7 @@ const DEMO_ITEMS: DemoItem[] = [
   },
 ];
 
-/** Enlaces pegados a mano desde la pantalla de Análisis. */
+/** Enlaces pegados sueltos desde la pantalla de Análisis, todavía sin publicar. */
 const DEMO_MANUAL_LINKS = [
   {
     url: "https://www.anthropic.com/news/model-context-protocol",
@@ -1025,8 +935,8 @@ async function dropDemoUser(): Promise<void> {
   if (deleted.count > 0) log(`[demo] usuario anterior borrado (${deleted.count})`);
 }
 
-/** Crea la persona de demo y su organización. Devuelve el ownerId (= id de la org). */
-async function createDemoTenant(): Promise<string> {
+/** Crea la persona de demo y su organización. Devuelve el ownerId (= id de la org) y la persona. */
+async function createDemoTenant(): Promise<{ ownerId: string; userId: string }> {
   // La API de better-auth escribe el hash con su propio formato; hacerlo a mano
   // sería adivinar. Devuelve el usuario recién creado.
   const result = await auth.api.signUpEmail({
@@ -1043,43 +953,12 @@ async function createDemoTenant(): Promise<string> {
     adminUserId: userId,
   });
   log(`[demo] organización creada: ${org.name} (${org.orgId})`);
-  return org.orgId;
+  return { ownerId: org.orgId, userId };
 }
 
 // ---------------------------------------------------------------------------
 // Siembra del tenant
 // ---------------------------------------------------------------------------
-
-/** `userId` en las tablas legadas de X guarda el id de la ORGANIZACIÓN. */
-async function seedConnections(tx: TenantTx, ownerId: string): Promise<void> {
-  // Token de X INVENTADO, cifrado con el esquema real para que las columnas
-  // tengan la forma correcta. No sirve para llamar a la API de X, y así debe ser.
-  await tx.xAuthToken.create({
-    data: {
-      userId: ownerId,
-      xUserId: "1487234981234567890",
-      xUsername: "fridaruh",
-      accessToken: encryptToken(`demo-access-token-${randomUUID()}`),
-      refreshToken: encryptToken(`demo-refresh-token-${randomUUID()}`),
-      expiresAt: new Date(now.getTime() + 90 * DAY_MS),
-      createdAt: daysAgo(61),
-      updatedAt: daysAgo(1, 6, 5),
-    },
-  });
-
-  await tx.ingestionCursor.create({
-    data: {
-      userId: ownerId,
-      lastTweetId: snowflakeFor(daysAgo(1, 9, 12), 7),
-      lastRunAt: daysAgo(0, 6, 2),
-      lastStatus: "ok",
-      maxLikeRank: DEMO_ITEMS.length,
-      minLikeRank: 1,
-      backfillReachedWindow: true,
-    },
-  });
-
-}
 
 async function seedQuota(tx: TenantTx, ownerId: string): Promise<void> {
   const reset = new Date(now);
@@ -1088,7 +967,6 @@ async function seedQuota(tx: TenantTx, ownerId: string): Promise<void> {
   await tx.userQuota.update({
     where: { ownerId },
     data: {
-      xPagesUsedToday: 1,
       analyzeUsedToday: 37,
       windowResetAt: reset,
       pipelineEnabled: true,
@@ -1100,53 +978,56 @@ async function seedQuota(tx: TenantTx, ownerId: string): Promise<void> {
 
 type SeededItem = { id: string; group?: Group };
 
-async function seedItems(tx: TenantTx, ownerId: string): Promise<SeededItem[]> {
+/**
+ * Por qué camino entró cada señal de demo: la mayoría sueltas, algunas de una lista
+ * pegada y otras de un CSV — así la mesa de trabajo muestra los tres orígenes.
+ */
+function demoSource(i: number): SignalSource {
+  if (i % 5 === 3) return "list";
+  if (i % 5 === 4) return "csv";
+  return "single";
+}
+
+async function seedItems(tx: TenantTx, ownerId: string, userId: string): Promise<SeededItem[]> {
   const seeded: SeededItem[] = [];
   const total = DEMO_ITEMS.length;
 
   for (let i = 0; i < total; i += 1) {
     const spec = DEMO_ITEMS[i];
-    const likedAt = daysAgo(spec.age, 9 + (i % 8), (i * 13) % 60);
-    // El tweet es un poco anterior al like: es lo que pasa en la realidad y lo
-    // que hace consistente la estimación de `likedAt` de src/lib/liked-at.ts.
-    const tweetCreatedAt = new Date(likedAt.getTime() - (2 + (i % 5)) * 3_600_000);
+    // Fecha EXACTA de entrada al banco.
+    const addedAt = daysAgo(spec.age, 9 + (i % 8), (i * 13) % 60);
     const published = spec.group !== undefined;
 
-    const item = await tx.likedItem.create({
+    const item = await tx.signal.create({
       data: {
         ownerId,
-        source: "x_like",
-        tweetId: snowflakeFor(tweetCreatedAt, i + 1),
-        authorHandle: spec.handle,
-        authorName: spec.author,
-        tweetText: spec.text,
-        tweetUrl: `https://x.com/${spec.handle}/status/${snowflakeFor(tweetCreatedAt, i + 1)}`,
-        tweetCreatedAt,
-        detectedAt: new Date(likedAt.getTime() + 3_600_000),
-        likedAt,
-        likedAtSource: "tweet_date",
-        likeRank: total - i,
-        contentUrl: spec.url,
-        contentTitle: spec.title,
-        contentDescription: spec.description,
-        contentPublishedAt: new Date(tweetCreatedAt.getTime() - 86_400_000),
-        fetchedAt: new Date(likedAt.getTime() + 7_200_000),
+        url: spec.url,
+        domain: domainOf(spec.url),
+        source: demoSource(i),
+        addedAt,
+        addedByUserId: userId,
+        notes: spec.notes,
+        title: spec.title,
+        description: spec.description,
+        // El artículo es de un día antes de que alguien lo guardara.
+        articlePublishedAt: new Date(addedAt.getTime() - DAY_MS),
+        fetchedAt: new Date(addedAt.getTime() + 7_200_000),
         fetchStatus: "success",
         category: spec.category,
         categorySource: "auto",
         categoryConfidence: spec.confidence,
         categoryReasoning: `Coincide con la descripción de «${spec.category}».`,
-        categorizedAt: new Date(likedAt.getTime() + 10_800_000),
+        categorizedAt: new Date(addedAt.getTime() + 10_800_000),
         pestel: spec.pestel,
         pestelSource: "auto",
         tldr: spec.tldr,
-        tldrGeneratedAt: new Date(likedAt.getTime() + 14_400_000),
+        tldrGeneratedAt: new Date(addedAt.getTime() + 14_400_000),
         impact: spec.impact,
-        impactGeneratedAt: new Date(likedAt.getTime() + 14_400_000),
+        impactGeneratedAt: new Date(addedAt.getTime() + 14_400_000),
         whyMatters: spec.whyMatters,
-        whyMattersGeneratedAt: new Date(likedAt.getTime() + 14_400_000),
+        whyMattersGeneratedAt: new Date(addedAt.getTime() + 14_400_000),
         publishStatus: published ? "published" : "pending",
-        publishedAt: published ? new Date(likedAt.getTime() + 21_600_000) : null,
+        publishedAt: published ? new Date(addedAt.getTime() + 21_600_000) : null,
       },
       select: { id: true },
     });
@@ -1154,37 +1035,33 @@ async function seedItems(tx: TenantTx, ownerId: string): Promise<SeededItem[]> {
     seeded.push({ id: item.id, group: spec.group });
   }
 
-  // Enlaces pegados a mano: mismo modelo, distinto `source` (ver manual-link.ts).
+  // Enlaces sueltos recién agregados, con la categoría puesta a mano y sin publicar.
   for (let i = 0; i < DEMO_MANUAL_LINKS.length; i += 1) {
     const spec = DEMO_MANUAL_LINKS[i];
-    const likedAt = daysAgo(spec.age, 17, 30 + i);
-    const domain = new URL(spec.url).hostname.replace(/^www\./, "");
-    await tx.likedItem.create({
+    const addedAt = daysAgo(spec.age, 17, 30 + i);
+    await tx.signal.create({
       data: {
         ownerId,
-        source: MANUAL_SOURCE,
-        tweetId: `manual:${randomUUID()}`,
-        authorHandle: domain,
-        tweetText: spec.url,
-        tweetUrl: spec.url,
-        likedAt,
-        likedAtSource: MANUAL_LIKED_AT_SOURCE,
-        contentUrl: spec.url,
-        contentTitle: spec.title,
-        contentDescription: spec.description,
-        fetchedAt: new Date(likedAt.getTime() + 60_000),
+        url: spec.url,
+        domain: domainOf(spec.url),
+        source: "single",
+        addedAt,
+        addedByUserId: userId,
+        title: spec.title,
+        description: spec.description,
+        fetchedAt: new Date(addedAt.getTime() + 60_000),
         fetchStatus: "success",
         category: spec.category,
         categorySource: "manual",
         categoryConfidence: spec.confidence,
-        categorizedAt: new Date(likedAt.getTime() + 120_000),
+        categorizedAt: new Date(addedAt.getTime() + 120_000),
         pestel: spec.pestel,
         tldr: spec.tldr,
-        tldrGeneratedAt: new Date(likedAt.getTime() + 180_000),
+        tldrGeneratedAt: new Date(addedAt.getTime() + 180_000),
         impact: spec.impact,
-        impactGeneratedAt: new Date(likedAt.getTime() + 180_000),
+        impactGeneratedAt: new Date(addedAt.getTime() + 180_000),
         whyMatters: spec.whyMatters,
-        whyMattersGeneratedAt: new Date(likedAt.getTime() + 180_000),
+        whyMattersGeneratedAt: new Date(addedAt.getTime() + 180_000),
         publishStatus: "pending",
       },
     });
@@ -1217,10 +1094,10 @@ async function seedCustomFields(
   ];
   for (let i = 0; i < Math.min(items.length, 12); i += 1) {
     const field = fields[i % 2].fieldKey;
-    await tx.likedItemCustomField.create({
+    await tx.signalCustomField.create({
       data: {
         ownerId,
-        likedItemId: items[i].id,
+        signalId: items[i].id,
         fieldKey: field,
         fieldValue: values[i % values.length],
       },
@@ -1230,7 +1107,6 @@ async function seedCustomFields(
 
 async function seedUsageAndJobs(tx: TenantTx, ownerId: string): Promise<void> {
   const kinds: { kind: string; units: number; tokensIn?: number; tokensOut?: number }[] = [
-    { kind: "x_page", units: 1 },
     { kind: "fetch", units: 1 },
     { kind: "ollama_call", units: 1, tokensIn: 1_820, tokensOut: 260 },
     { kind: "openai_embed", units: 1, tokensIn: 640 },
@@ -1250,7 +1126,6 @@ async function seedUsageAndJobs(tx: TenantTx, ownerId: string): Promise<void> {
   });
 
   const runs = [
-    { job: "ingest", status: "ok", processed: 12, remaining: 0, minutesAgo: 190 },
     { job: "fetch", status: "ok", processed: 12, remaining: 0, minutesAgo: 182 },
     { job: "categorize", status: "ok", processed: 12, remaining: 0, minutesAgo: 176 },
     { job: "analyze", status: "ok", processed: 12, remaining: 3, minutesAgo: 168 },
@@ -1316,7 +1191,7 @@ async function seedEmbeddings(ownerId: string, items: SeededItem[]): Promise<num
       perGroup.set(group, k + 1);
       const literal = `[${synthVector(group, k).join(",")}]`;
       await tx.$executeRaw`
-        UPDATE liked_items
+        UPDATE signals
         SET embedding = ${literal}::vector,
             embedding_hash = ${`demo-${group}-${k}`},
             embedded_at = now()
@@ -1348,21 +1223,20 @@ async function main(): Promise<void> {
 
   try {
     await dropDemoUser();
-    const ownerId = await createDemoTenant();
+    const { ownerId, userId } = await createDemoTenant();
 
     const items = await withOwner(
       ownerId,
       async (tx) => {
-        await seedConnections(tx, ownerId);
         await seedQuota(tx, ownerId);
-        const seeded = await seedItems(tx, ownerId);
+        const seeded = await seedItems(tx, ownerId, userId);
         await seedCustomFields(tx, ownerId, seeded);
         await seedUsageAndJobs(tx, ownerId);
         return seeded;
       },
       { timeoutMs: 120_000, maxWaitMs: 20_000 },
     );
-    log(`[demo] ${items.length} señales + ${DEMO_MANUAL_LINKS.length} enlaces manuales`);
+    log(`[demo] ${items.length} señales analizadas + ${DEMO_MANUAL_LINKS.length} enlaces recién agregados`);
 
     const embedded = await seedEmbeddings(ownerId, items);
     log(`[demo] ${embedded} embeddings sintéticos (${GROUPS} grupos)`);
@@ -1383,7 +1257,7 @@ async function main(): Promise<void> {
         tx.semanticCluster.count({ where: { ownerId } }),
         tx.graphSnapshot.count({ where: { ownerId } }),
         tx.semanticLink.count({ where: { ownerId } }),
-        tx.likedItem.count({ where: { ownerId, publishStatus: "published" } }),
+        tx.signal.count({ where: { ownerId, publishStatus: "published" } }),
         tx.semanticCluster.findMany({ where: { ownerId }, select: { name: true, size: true } }),
       ]);
       return { clusters, snapshots, links, publishedCount, names };

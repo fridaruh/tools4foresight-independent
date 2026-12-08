@@ -100,8 +100,9 @@ aquí.
 
 ## Cuatro cosas que conviene saber antes de leer la salida
 
-1. **La fecha de una señal es una estimación.** La API de X no expone cuándo
-   ocurrió un like, solo el orden. Por eso `likedAt` se muestra siempre con `~`.
+1. **Una señal tiene tres fechas, y las tres son exactas.** `addedAt` es cuándo
+   entró al banco; `articlePublishedAt`, la del artículo (puede faltar);
+   `publishedAt`, cuándo se publicó en el banco. No hay que confundirlas.
 2. **Un tema muerto es un fósil, no un borrado.** Se conserva y puede resucitar.
    Nada se elimina del mapa.
 3. **El porcentaje de similitud no se le muestra a una persona.** Un 0.63 se lee

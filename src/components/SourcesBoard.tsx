@@ -1,6 +1,6 @@
 import type { SourceCount, SourcesSummary } from "@/lib/sources";
 
-// De dónde vienen las señales: top 15 de dominios enlazados y de cuentas de X.
+// De dónde vienen las señales: top 15 de dominios y reparto por vía de entrada.
 // Server component puro: recibe el resumen ya calculado (src/lib/sources.ts).
 
 function Ranking({
@@ -14,7 +14,7 @@ function Ranking({
   hint: string;
   rows: SourceCount[];
   color: "bg-brand-blue" | "bg-brand-pink";
-  href: (name: string) => string;
+  href?: (name: string) => string;
 }) {
   const max = rows[0]?.count ?? 0;
   return (
@@ -32,15 +32,21 @@ function Ranking({
               <span className="w-5 shrink-0 text-right font-mono text-xs text-ink-tertiary">
                 {i + 1}
               </span>
-              <a
-                href={href(row.name)}
-                target="_blank"
-                rel="noreferrer"
-                className="w-44 shrink-0 truncate text-ink hover:text-brand-orange"
-                title={row.name}
-              >
-                {row.name}
-              </a>
+              {href ? (
+                <a
+                  href={href(row.name)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="w-44 shrink-0 truncate text-ink hover:text-brand-orange"
+                  title={row.name}
+                >
+                  {row.name}
+                </a>
+              ) : (
+                <span className="w-44 shrink-0 truncate text-ink" title={row.name}>
+                  {row.name}
+                </span>
+              )}
               <div className="h-2 flex-1 bg-surface-2">
                 <div
                   className={`h-2 ${color}`}
@@ -62,31 +68,27 @@ function Ranking({
 }
 
 export function SourcesBoard({ summary }: { summary: SourcesSummary }) {
-  const pct = (n: number) => (summary.total > 0 ? Math.round((n / summary.total) * 100) : 0);
   return (
     <section className="flex flex-col gap-4">
       <div>
         <h2 className="section-heading text-ink">Fuentes</h2>
         <p className="text-sm text-ink-subtle">
-          De dónde vienen las señales. {summary.total} en total: {summary.fromX} likes de X (
-          {pct(summary.fromX)}%), {summary.manual} enlaces manuales ({pct(summary.manual)}%);{" "}
-          {summary.withLink} con un link externo ({pct(summary.withLink)}%).
+          De dónde vienen las señales. {summary.total} en total.
         </p>
       </div>
       <div className="flex flex-col gap-8 md:flex-row">
         <Ranking
           title="Top 15 dominios"
-          hint="Sitios enlazados desde los tweets o pegados a mano. El % es sobre las señales con link."
+          hint="Los sitios de los enlaces guardados. El % es sobre todas las señales."
           rows={summary.domains}
           color="bg-brand-blue"
           href={(name) => `https://${name}`}
         />
         <Ranking
-          title="Top 15 cuentas de X"
-          hint="Autores de los tweets que diste like. El % es sobre los likes de X."
-          rows={summary.accounts}
+          title="Cómo entraron"
+          hint="Enlace suelto, lista pegada o CSV. El % es sobre todas las señales."
+          rows={summary.channels}
           color="bg-brand-pink"
-          href={(name) => `https://x.com/${name}`}
         />
       </div>
     </section>

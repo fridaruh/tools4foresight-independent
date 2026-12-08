@@ -82,12 +82,12 @@ export function registerThemeTools(server: McpServer, ctx: ToolContext): void {
     {
       title: 'Señales de un tema',
       description:
-        'Las señales que componen un tema (su membresía actual), ordenadas por vitalidad o por fecha de ' +
-        'like. Úsala para leer el contenido concreto detrás de un tema, no solo sus indicadores agregados. ' +
-        'La fecha `likedAt` de cada señal es una ESTIMACIÓN: preséntala siempre con `~`.',
+        'Las señales que componen un tema (su membresía actual), ordenadas por vitalidad o por fecha en ' +
+        'que entraron al banco (`addedAt`, exacta). Úsala para leer el contenido concreto detrás de un ' +
+        'tema, no solo sus indicadores agregados.',
       inputSchema: {
         theme_id: z.string().describe('El id del tema.'),
-        sort: z.enum(['vitality', 'likedAt']).optional().describe('Orden. Por defecto vitalidad descendente.'),
+        sort: z.enum(['vitality', 'addedAt']).optional().describe('Orden. Por defecto vitalidad descendente.'),
         limit: z.number().int().optional().describe('Cuántas traer (1-100, por defecto 25).'),
         cursor: z.string().optional().describe('Cursor opaco de la página anterior. No lo construyas a mano.'),
       },

@@ -17,8 +17,8 @@
 import { prisma } from "@/lib/prisma";
 
 /**
- * Ventana y tope por defecto: los de los flujos de auth (login, magic link, OAuth
- * de X, cron). Son el default de `isRateLimited` para que los llamadores que ya
+ * Ventana y tope por defecto: los de los flujos de auth (login, magic link,
+ * cron). Son el default de `isRateLimited` para que los llamadores que ya
  * existían no cambien de comportamiento al parametrizarse la función.
  */
 const WINDOW_MS = 5 * 60 * 1000;
@@ -162,7 +162,7 @@ function openState(max: number, windowMs: number): RateLimitState {
  * Si la DB falla, loguea y devuelve `false` (fail-open).
  *
  * `options` es opcional y omitirlo conserva el bucket de siempre (5 min / 5
- * intentos), que es el que usan login, magic link, el OAuth de X y el cron.
+ * intentos), que es el que usan login, magic link y el cron.
  */
 export async function isRateLimited(
   key: string,

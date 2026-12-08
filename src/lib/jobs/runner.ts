@@ -26,16 +26,13 @@ import type { JobContext, JobName, JobResult } from "@/lib/jobs/types";
  * Presupuesto por defecto de cada job, en ms.
  *
  * Todas las rutas `/api/jobs/<job>/run` declaran `maxDuration = 300` (es una
- * sola ruta dinámica, no se puede declarar 120 solo para ingest), así que el
+ * sola ruta dinámica, no se puede declarar un tope distinto por job), así que el
  * corte real lo pone este presupuesto:
- *   - ingest: 100 s — varias páginas de X más el refresh de token; más allá de
- *     eso no hay nada que ganar, la cuota de páginas ya cortó.
  *   - fetch: 50 s — 15 URLs con timeout corto; si no alcanzó, el cron siguiente
  *     levanta el resto.
  *   - resto: 240 s — deja 60 s de margen sobre los 300 de la función.
  */
 const DEFAULT_BUDGET_MS: Record<JobName, number> = {
-  ingest: 100_000,
   fetch: 50_000,
   categorize: 240_000,
   analyze: 240_000,

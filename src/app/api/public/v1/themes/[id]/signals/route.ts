@@ -25,12 +25,12 @@ export const runtime = "nodejs";
 
 const NOT_FOUND = "No existe un tema con ese id en tu banco.";
 
-type SortKey = "vitality" | "likedAt";
+type SortKey = "vitality" | "addedAt";
 
 function parseSort(raw: string | null): SortKey {
   if (!raw) return "vitality";
-  if (raw === "vitality" || raw === "likedAt") return raw;
-  throw new PublicApiError("invalid_parameter", 'El parámetro "sort" debe ser vitality o likedAt.', 400, "sort");
+  if (raw === "vitality" || raw === "addedAt") return raw;
+  throw new PublicApiError("invalid_parameter", 'El parámetro "sort" debe ser vitality o addedAt.', 400, "sort");
 }
 
 async function handler(
@@ -46,10 +46,10 @@ async function handler(
   const rawCursor = params.get("cursor");
   const cursor = rawCursor ? decodeCursor(rawCursor) : null;
 
-  const orderBy: Prisma.LikedItemOrderByWithRelationInput[] =
+  const orderBy: Prisma.SignalOrderByWithRelationInput[] =
     sort === "vitality"
       ? [{ vitality: { sort: "desc", nulls: "last" } }, { id: "desc" }]
-      : [{ likedAt: "desc" }, { id: "desc" }];
+      : [{ addedAt: "desc" }, { id: "desc" }];
 
   // Todo en una transacción: el `where` de señales depende del `status` del tema,
   // que solo se conoce tras el primer query. Lectura pura (CLAUDE.md §2).
@@ -64,7 +64,7 @@ async function handler(
     // la visibilidad por rol: un `member` solo ve las publicadas. Hace falta en
     // los dos casos — `lastMemberIds` y `clusterId` reflejan la última corrida
     // del grafo, y una señal pudo volver a `pending` después.
-    const where: Prisma.LikedItemWhereInput = withSignalVisibility(
+    const where: Prisma.SignalWhereInput = withSignalVisibility(
       { orgRole },
       cluster.status === "dead" ? { id: { in: cluster.lastMemberIds } } : { clusterId: cluster.id },
     );
@@ -72,14 +72,14 @@ async function handler(
     if (cursor) await assertCursorRowVisible(tx, cursor.id, { orgRole });
 
     const [rows, total] = await Promise.all([
-      tx.likedItem.findMany({
+      tx.signal.findMany({
         where,
         select: SIGNAL_SUMMARY_SELECT,
         orderBy,
         take: limit + 1,
         ...(cursor ? { cursor: { id: cursor.id }, skip: 1 } : {}),
       }),
-      tx.likedItem.count({ where }),
+      tx.signal.count({ where }),
     ]);
 
     return { rows, total };
@@ -98,7 +98,7 @@ async function handler(
     cache: "graph",
     request,
     meta: {
-      nextCursor: hasMore && last ? encodeCursor({ likedAt: last.likedAt, id: last.id }) : null,
+      nextCursor: hasMore && last ? encodeCursor({ addedAt: last.addedAt, id: last.id }) : null,
       hasMore,
       count: page.length,
       total,

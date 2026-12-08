@@ -17,6 +17,13 @@
 > `SECURITY.md` — este documento queda solo como archivo histórico y como mapa de
 > qué sección de aquí originó qué comentario en el código. Donde este plan y esos
 > documentos difieran, ganan ellos.
+>
+> **El modelo de la señal tampoco es el de este plan** (Fase 3 de tools4foresight):
+> la ingesta de X desapareció y con ella todos los campos de tweet (`tweetId`,
+> `tweetText`, `authorHandle`, `mediaUrls`, …) y la fecha estimada `likedAt`. Una
+> señal es hoy un enlace con `url`/`domain`, y su fecha es `addedAt`, EXACTA (sin
+> `~`). Los DTOs y ejemplos de abajo que hablan de tweets y de `likedAt` son
+> historia; el contrato vigente está en `docs/API.md` y `src/client/types.ts`.
 
 > Fuente única de verdad para todos los sub-agentes **durante la construcción original
 > (ya completada)**. Si este documento y el código divergen hoy, no se actualiza este

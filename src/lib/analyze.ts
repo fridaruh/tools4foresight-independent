@@ -1,6 +1,7 @@
 import { ollamaChat, withOneRetry } from "@/lib/ollama";
 import type { TelemetryBase } from "@/lib/telemetry";
 import { TARGET_WORDS } from "@/lib/analysis-prompts";
+import { BODY_LIMITS, signalTextLines, type SignalTextInput } from "@/lib/signal-text";
 
 /**
  * Genera prosa, no una etiqueta: son varias llamadas por item (tldr, impacto,
@@ -10,24 +11,17 @@ import { TARGET_WORDS } from "@/lib/analysis-prompts";
  */
 export const ANALYSIS_TIMEOUT_MS = 90_000;
 
-export type AnalysisInput = {
-  tweetText: string;
-  contentTitle: string | null;
-  contentDescription: string | null;
-};
+export type AnalysisInput = SignalTextInput;
 
 /**
- * El texto que ve el modelo. Un like a un articulo suele traer un tweet que es solo la
- * URL, asi que mandar `tweetText` pelado dejaria al modelo analizando un link: se le
- * agregan titulo y descripcion del contenido cuando existen.
+ * El texto que ve el modelo: de dónde viene la señal (dominio, URL), la metadata
+ * del artículo, la nota de quien la guardó y un extracto del cuerpo, cuando existen.
+ * Límites más holgados que en los lotes de clasificación: aquí se escribe prosa sobre
+ * UNA señal. El cuerpo varía por prompt (`BODY_LIMITS`): el TL;DR lo lee entero, el
+ * impacto la mitad, y "por qué importa" —que ya recibe el impacto— solo un ancla.
  */
-function renderSource(item: AnalysisInput): string {
-  const parts = [item.tweetText.slice(0, 1500)];
-  if (item.contentTitle) parts.push(`Título del enlace: ${item.contentTitle.slice(0, 300)}`);
-  if (item.contentDescription) {
-    parts.push(`Descripción del enlace: ${item.contentDescription.slice(0, 600)}`);
-  }
-  return parts.join("\n");
+function renderSource(item: AnalysisInput, body: number): string {
+  return signalTextLines(item, { title: 300, description: 600, notes: 1500, body }).join("\n");
 }
 
 // Los system prompts efectivos (default + override del tenant) los resuelve el
@@ -45,7 +39,7 @@ export async function generateTldr(
   const content = await withOneRetry(() =>
     ollamaChat({
       system: systemPrompt,
-      user: `${renderSource(item)}
+      user: `${renderSource(item, BODY_LIMITS.tldr)}
 
 Escribe el TL;DR de qué trata. Máximo 100 palabras.`,
       temperature: 0.2,
@@ -57,7 +51,7 @@ Escribe el TL;DR de qué trata. Máximo 100 palabras.`,
 }
 
 /**
- * La pregunta es de Frida, literal: es el criterio con el que quiere leer sus likes, no
+ * La pregunta es de Frida, literal: es el criterio con el que quiere leer sus señales, no
  * una parafrasis nuestra. Si se reescribe, cambia el corpus de respuestas ya generadas.
  */
 export async function generateImpact(
@@ -68,7 +62,7 @@ export async function generateImpact(
   const content = await withOneRetry(() =>
     ollamaChat({
       system: systemPrompt,
-      user: `${renderSource(item)}
+      user: `${renderSource(item, BODY_LIMITS.impact)}
 
 ¿Esto qué impacto tiene al desarrollo de la Inteligencia Artificial, la manera en la que se mueve la política de los países, el poder geopolítico o la manera en la que interactuamos los seres humanos con otros o nos autopercibimos? Responde en ${TARGET_WORDS} palabras.`,
       temperature: 0.2,
@@ -88,8 +82,8 @@ export async function generateWhyMatters(
   const content = await withOneRetry(() =>
     ollamaChat({
       system: systemPrompt,
-      user: `Tweet:
-${renderSource(item)}
+      user: `Señal:
+${renderSource(item, BODY_LIMITS.whyMatters)}
 
 Análisis de impacto que ya escribiste:
 ${impact}

@@ -11,20 +11,14 @@ export type AdminTenantDTO = {
   focus: string | null;
   billing: "stripe" | "manual";
   members: AdminOrgMemberDTO[];
-  xConnected: boolean;
-  xUsername: string | null;
   itemsTotal: number;
   itemsPublished: number;
   lastJobRun: { job: string; status: string; at: string } | null;
   pipelineEnabled: boolean;
   quota: {
-    xPagesPerDay: number;
-    xBackfillPages: number;
-    xBackfillMonths: number;
     analyzeItemsPerDay: number;
   } | null;
   usage30d: {
-    xPageCalls: number;
     ollamaCalls: number;
     openaiEmbed: { calls: number; tokensIn: number; tokensOut: number };
   };
@@ -50,25 +44,16 @@ function fmtDate(iso: string): string {
 }
 
 type QuotaFields = {
-  xPagesPerDay: number;
-  xBackfillPages: number;
-  xBackfillMonths: number;
   analyzeItemsPerDay: number;
 };
 
 const QUOTA_FIELD_LABELS: Array<{ key: keyof QuotaFields; label: string }> = [
-  { key: "xPagesPerDay", label: "X páginas/día" },
-  { key: "xBackfillPages", label: "Backfill páginas" },
-  { key: "xBackfillMonths", label: "Backfill meses" },
   { key: "analyzeItemsPerDay", label: "Análisis/día" },
 ];
 
 function AdminTenantRow({ tenant }: { tenant: AdminTenantDTO }) {
   const router = useRouter();
   const initialQuota: QuotaFields = tenant.quota ?? {
-    xPagesPerDay: 0,
-    xBackfillPages: 0,
-    xBackfillMonths: 0,
     analyzeItemsPerDay: 0,
   };
   const [quota, setQuota] = useState<QuotaFields>(initialQuota);
@@ -115,10 +100,6 @@ function AdminTenantRow({ tenant }: { tenant: AdminTenantDTO }) {
         <p className="label-mono mt-1 text-ink-tertiary">{tenant.billing}</p>
       </td>
 
-      <td className="min-w-[120px] px-3 py-3 text-xs text-ink-subtle">
-        {tenant.xConnected ? `@${tenant.xUsername ?? "—"}` : "no conectado"}
-      </td>
-
       <td className="px-3 py-3 text-sm tabular-nums text-ink-subtle">
         {tenant.itemsTotal}
         <span className="text-ink-tertiary"> / {tenant.itemsPublished} pub.</span>
@@ -139,7 +120,6 @@ function AdminTenantRow({ tenant }: { tenant: AdminTenantDTO }) {
 
       <td className="min-w-[220px] px-3 py-3 text-xs text-ink-subtle">
         <ul className="flex flex-col gap-0.5 tabular-nums">
-          <li>x_page: {usage.xPageCalls}</li>
           <li>ollama_call: {usage.ollamaCalls}</li>
           <li>openai_embed: {usage.openaiEmbed.tokensIn + usage.openaiEmbed.tokensOut} tok</li>
         </ul>
@@ -191,7 +171,7 @@ function AdminTenantRow({ tenant }: { tenant: AdminTenantDTO }) {
       </td>
     </tr>
     <tr className="border-b border-hairline last:border-b-0">
-      <td colSpan={7} className="px-3 pb-4">
+      <td colSpan={6} className="px-3 pb-4">
         <AdminOrgManager
           orgId={tenant.orgId}
           focus={tenant.focus}
@@ -215,7 +195,6 @@ export function AdminTenantsTable({ tenants }: { tenants: AdminTenantDTO[] }) {
         <thead>
           <tr className="label-mono border-b border-hairline text-ink-tertiary">
             <th className="px-3 py-2">Organización</th>
-            <th className="px-3 py-2">X</th>
             <th className="px-3 py-2">Items</th>
             <th className="px-3 py-2">Último JobRun</th>
             <th className="px-3 py-2">Uso 30d</th>

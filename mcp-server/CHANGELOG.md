@@ -11,6 +11,20 @@ persona tiene su propio banco de señales en tools4foresight y su propia API key
 decide cuál se lee. Es un cambio de modelo de auth y de dato, no una ampliación
 de features — la superficie de tools/resources/prompts se conserva igual.
 
+### Cambiado
+
+- **La señal ya no es un like de X.** tools4foresight quitó la ingesta de X
+  (Fase 3) y el DTO de señal cambió: salen `domain`, `addedAt` (fecha EXACTA en
+  que la señal entró al banco), `articlePublishedAt` y, en el detalle,
+  `description`, `imageUrl` y `notes`; desaparecen `authorHandle`, `authorName`,
+  `likedAt`/`likedAtEstimated`/`likedAtSource` y todos los campos `tweet*`,
+  `mediaUrls` y `content*`. `source` pasa a `single | list | csv`. El `sort` de
+  `list_signals` y `list_theme_signals` es ahora `addedAt | vitality`, y el
+  rango de fechas de `/meta` es `earliestAddedAt`/`latestAddedAt`. Las fechas ya
+  no se muestran con `~` (se borró `formatEstimatedDate`), la ficha muestra el
+  dominio en vez del autor y la nota de quien agregó la señal va delimitada como
+  contenido externo. El término del glosario `likedAt` se reemplazó por `addedAt`.
+
 ### Corregido
 
 - **El `GET /mcp` colgaba la función hasta el timeout y se comía la cuota de

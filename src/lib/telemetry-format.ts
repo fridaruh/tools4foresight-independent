@@ -35,8 +35,9 @@ export const PROVIDER_LABELS: Record<string, string> = {
   openai: "OpenAI",
   anthropic: "Anthropic",
   typesafe: "Typesafe",
-  x: "X API",
+  x: "X API (histórico)",
   fetch: "Fetch de contenido",
+  jina: "Jina Reader",
 };
 
 export const OPERATION_LABELS: Record<string, string> = {
@@ -49,5 +50,6 @@ export const OPERATION_LABELS: Record<string, string> = {
   cluster_naming: "Nombrar clusters",
   horizon: "Horizontes",
   jev: "JEV",
+  fetch: "Recuperar contenido",
   other: "Otros",
 };

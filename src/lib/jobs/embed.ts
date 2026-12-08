@@ -63,7 +63,7 @@ async function scanCandidates(ownerId: string, model: string): Promise<ScanResul
 
   while (pending.length < MAX_CANDIDATES && scanned < MAX_SCAN) {
     const page = await withOwner(ownerId, (tx) =>
-      tx.likedItem.findMany({
+      tx.signal.findMany({
         where: { ownerId, publishStatus: "published" },
         // Orden estable y con desempate por id: sin él, dos páginas podrían
         // repetir o saltarse filas cuando varias comparten publishedAt.
@@ -72,10 +72,10 @@ async function scanCandidates(ownerId: string, model: string): Promise<ScanResul
         take: SCAN_PAGE_SIZE,
         select: {
           id: true,
-          contentTitle: true,
+          title: true,
           tldr: true,
           whyMatters: true,
-          tweetText: true,
+          url: true,
           embeddingHash: true,
           embeddedAt: true,
         },
@@ -117,7 +117,7 @@ async function persistBatch(
   await withOwner(ownerId, async (tx) => {
     for (let i = 0; i < batch.length; i += 1) {
       await tx.$executeRaw`
-        UPDATE liked_items
+        UPDATE signals
         SET embedding = ${toVectorLiteral(vectors[i])}::vector,
             embedding_hash = ${batch[i].hash},
             responseat = now()

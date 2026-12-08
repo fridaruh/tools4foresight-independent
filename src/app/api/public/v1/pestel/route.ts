@@ -34,7 +34,7 @@ async function handler(
   const counts = await withOwner(ownerId, (tx) =>
     Promise.all(
       PESTEL_DIMENSIONS.map((dimension) =>
-        tx.likedItem.count({
+        tx.signal.count({
           where: withSignalVisibility({ orgRole }, { ownerId, pestel: { has: dimension.key } }),
         }),
       ),

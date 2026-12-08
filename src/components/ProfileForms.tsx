@@ -231,7 +231,7 @@ function DeleteAccountCard() {
     <section className="flex flex-col gap-3 rounded-xl border border-danger/40 bg-surface-1 p-4">
       <h2 className="label-mono text-danger">Zona de peligro</h2>
       <p className="text-xs text-ink-tertiary">
-        Borra tu cuenta y todo tu banco: catálogo, categorías, grafo, cuotas y la conexión con X.
+        Borra tu cuenta y todo tu banco: catálogo, categorías, grafo y cuotas.
         No hay vuelta atrás.
       </p>
 

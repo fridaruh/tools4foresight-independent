@@ -12,11 +12,17 @@
  *    llama desde dentro de una transacción que envuelva la llamada al proveedor.
  *  - Nunca lanza: la telemetría no debe tumbar un job. Si falla, loguea y sigue.
  *  - `kind` se mantiene lleno por compatibilidad: `/api/jobs/alerts` y el panel
- *    viejo agrupan por `kind` (`ollama_call`, `openai_embed`, `x_page`, ...).
+ *    viejo agrupan por `kind` (`ollama_call`, `openai_embed`, ...; `x_page` solo en
+ *    filas históricas).
  */
 import { withOwner } from "@/lib/tenant-db";
 
-export type Provider = "ollama" | "openai" | "anthropic" | "typesafe" | "x" | "fetch";
+/**
+ * `x` es un valor LEGADO: la ingesta de X ya no existe (Fase 3) y nada nuevo lo
+ * registra, pero `usage_events` conserva sus filas históricas y el panel de consumo
+ * y `pricing.ts` las siguen leyendo con este tipo.
+ */
+export type Provider = "ollama" | "openai" | "anthropic" | "typesafe" | "x" | "fetch" | "jina";
 
 export type Operation =
   | "categorize"
@@ -28,6 +34,8 @@ export type Operation =
   | "cluster_naming"
   | "horizon"
   | "jev"
+  /** Recuperación de contenido de una señal (src/lib/content): un evento por intento. */
+  | "fetch"
   | "other";
 
 export type ProviderCall = {
@@ -61,7 +69,6 @@ export type TelemetryBase = Omit<TelemetryContext, "operation">;
 /** `kind` legado por proveedor; `/api/jobs/alerts` agrupa por este valor. */
 function legacyKind(call: Pick<ProviderCall, "provider" | "operation">): string {
   if (call.provider === "openai" && call.operation === "embed") return "openai_embed";
-  if (call.provider === "x") return "x_page";
   return `${call.provider}_call`;
 }
 

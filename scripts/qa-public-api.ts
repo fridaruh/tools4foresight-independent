@@ -158,9 +158,9 @@ type TenantSpec = {
   /** Total de señales; las primeras `published` van publicadas y el resto pending. */
   signals: number;
   published: number;
-  /** Índices (dentro de `signals`) que comparten EXACTAMENTE el mismo `likedAt`.
+  /** Índices (dentro de `signals`) que comparten EXACTAMENTE el mismo `addedAt`.
    *  Es el caso que rompe un cursor de un solo campo — ver el check 7. */
-  tiedLikedAt: number[];
+  tiedAddedAt: number[];
   /** `[dimensión PESTEL, índices de señal]`. Cantidades distintas por tenant. */
   pestel: Array<[string, number[]]>;
   /** Temas vivos: `[horizonte, vitalidad, índices de señal que le apuntan]`. */
@@ -195,7 +195,7 @@ const SPEC_A: TenantSpec = {
   label: "A",
   signals: 8,
   published: 5,
-  tiedLikedAt: [2, 3, 4],
+  tiedAddedAt: [2, 3, 4],
   pestel: [
     ["social", [0, 1, 2, 3]],
     ["legal", [4, 5]],
@@ -224,7 +224,7 @@ const SPEC_B: TenantSpec = {
   label: "B",
   signals: 4,
   published: 2,
-  tiedLikedAt: [],
+  tiedAddedAt: [],
   pestel: [
     ["economic", [0, 1, 2]],
     ["social", [3]],
@@ -276,7 +276,7 @@ type Tenant = {
   deadThemeId: string;
   macroIds: string[];
   snapshotIds: string[];
-  /** Marca de texto única del tenant, sembrada en el `tweetText` de cada señal y en
+  /** Marca de texto única del tenant, sembrada en el título y la nota de cada señal y en
    *  el nombre de cada tema/macro-tema. Aparecer en la respuesta del OTRO tenant es
    *  una fuga, la busque o no un campo tipado. */
   marker: string;
@@ -304,10 +304,10 @@ async function makeUser(label: string): Promise<string> {
 /** Base fija (no `new Date()`) para que las fechas sembradas sean reproducibles. */
 const BASE_DATE = new Date("2026-03-01T12:00:00.000Z");
 
-function likedAtFor(spec: TenantSpec, index: number): Date {
+function addedAtFor(spec: TenantSpec, index: number): Date {
   // Los índices empatados comparten la fecha del primero del grupo: así el orden
-  // `likedAt desc` tiene un tramo donde solo el `id` desempata.
-  const effective = spec.tiedLikedAt.includes(index) ? (spec.tiedLikedAt[0] as number) : index;
+  // `addedAt desc` tiene un tramo donde solo el `id` desempata.
+  const effective = spec.tiedAddedAt.includes(index) ? (spec.tiedAddedAt[0] as number) : index;
   return new Date(BASE_DATE.getTime() - effective * 24 * 60 * 60 * 1000);
 }
 
@@ -405,15 +405,15 @@ async function seedTenantData(spec: TenantSpec, orgId: string, adminUserId: stri
             : stale && i === spec.stalePending[0] && spec.pendingOnlyCategory
               ? spec.pendingOnlyCategory
               : null;
-      const row = await tx.likedItem.create({
+      const row = await tx.signal.create({
         data: {
           ownerId,
-          tweetId: `${marker}:${i}:${randomUUID()}`,
-          authorHandle: `qa_public_${spec.label.toLowerCase()}`,
-          authorName: `${marker} autor`,
-          tweetText: `${marker} señal ${i} — texto de prueba`,
-          tweetUrl: `https://example.test/${spec.label}/${i}`,
-          likedAt: likedAtFor(spec, i),
+          url: `https://example.test/${spec.label}/${i}/${randomUUID()}`,
+          domain: "example.test",
+          source: "single",
+          title: `${marker} señal ${i} — título de prueba`,
+          notes: `${marker} nota ${i}`,
+          addedAt: addedAtFor(spec, i),
           category,
           pestel: pestelOf.get(i) ?? [],
           tags: [`${marker.toLowerCase()}-tag`],
@@ -981,13 +981,52 @@ async function checkPublishStatusVisibility(t: Tenant): Promise<void> {
 /**
  * Check 7 — paginación sin repetidos ni saltos.
  *
- * El bug clásico del cursor es sobre un campo con EMPATES: `likedAt` es una
- * estimación y varias señales comparten fecha, así que un cursor de un solo campo se
- * salta las filas empatadas que quedaron del otro lado del corte. El cursor compuesto
- * `(likedAt, id)` de public-cursor.ts existe justamente para eso, y el tenant A está
- * sembrado con tres señales de `likedAt` idéntico para que el límite de página caiga
+ * El bug clásico del cursor es sobre un campo con EMPATES: varias señales pueden
+ * compartir `addedAt` (un CSV entero entra en el mismo instante), así que un cursor
+ * de un solo campo se salta las filas empatadas que quedaron del otro lado del
+ * corte. El cursor compuesto `(addedAt, id)` de public-cursor.ts existe justamente
+ * para eso, y el tenant A está sembrado con tres señales de `addedAt` idéntico para que el límite de página caiga
  * DENTRO del empate y el caso se ejerza de verdad — no que pase por no tocarlo.
  */
+/**
+ * Forma del DTO de señal (Fase 3): salen `url`, `domain`, `addedAt` (exacta) y
+ * `articlePublishedAt`; ya no sale ningún campo de X ni la fecha estimada.
+ */
+const LEGACY_SIGNAL_KEYS = [
+  "likedAt",
+  "likedAtEstimated",
+  "likedAtSource",
+  "authorHandle",
+  "authorName",
+  "tweetId",
+  "tweetText",
+  "tweetUrl",
+  "tweetCreatedAt",
+  "mediaUrls",
+  "contentUrl",
+  "contentTitle",
+];
+
+function checkSignalShape(L: string, page: ApiResponse): void {
+  const data = at(page.json, "data");
+  const first = Array.isArray(data) ? (data[0] as Record<string, unknown> | undefined) : undefined;
+  if (!first) {
+    check(`[${L}] /signals trae al menos una señal para revisar su forma`, false, "lista vacía");
+    return;
+  }
+  check(
+    `[${L}] el DTO de señal trae url, domain, addedAt (ISO) y articlePublishedAt`,
+    typeof first.url === "string" &&
+      typeof first.domain === "string" &&
+      typeof first.addedAt === "string" &&
+      !Number.isNaN(Date.parse(first.addedAt as string)) &&
+      "articlePublishedAt" in first,
+    JSON.stringify(Object.keys(first)),
+  );
+  const legacy = LEGACY_SIGNAL_KEYS.filter((k) => k in first);
+  check(`[${L}] el DTO de señal no expone campos de X ni fecha estimada`, legacy.length === 0, legacy.join(", "));
+}
+
 async function checkPagination(t: Tenant): Promise<void> {
   const L = t.spec.label;
   const limit = 3;
@@ -1004,6 +1043,8 @@ async function checkPagination(t: Tenant): Promise<void> {
       return;
     }
     paginas += 1;
+
+    if (paginas === 1) checkSignalShape(L, page);
 
     for (const id of idsOf(page)) {
       if (recogidos.includes(id)) repetido = id;
@@ -1418,7 +1459,7 @@ async function main() {
     await checkPublishStatusVisibility(tenantA);
     await checkPublishStatusVisibility(tenantB);
 
-    console.log("\n── Check 7: paginación con empates de likedAt ───────────────────");
+    console.log("\n── Check 7: paginación con empates de addedAt ───────────────────");
     await checkPagination(tenantA);
 
     console.log("\n── Check 8: visibilidad por rol (member solo publicadas) ─────────");

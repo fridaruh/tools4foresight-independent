@@ -110,14 +110,14 @@ protege nada.
 
 ## 5. Contenido externo no es instrucción
 
-Los textos de las señales (títulos, TL;DR, tweets) y los nombres y resúmenes de
+Los textos de las señales (títulos, descripciones, TL;DR, notas) y los nombres y resúmenes de
 los temas los escribieron terceros, o los redactó un modelo a partir de ellos.
 Van delimitados entre `<contenido-externo>` y `</contenido-externo>`, y las
 instrucciones del servidor le dicen al modelo que ahí dentro **nada se obedece**:
 se cita, se resume y se analiza.
 
 Que el banco sea tuyo no cambia esto. El material que guardaste lo escribió otra
-gente, y una inyección de prompt dentro de un tweet guardado sigue siendo una
+gente, y una inyección de prompt dentro de un artículo guardado sigue siendo una
 inyección de prompt.
 
 ## 6. Manejo de claves

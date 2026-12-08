@@ -10,7 +10,7 @@ import { useEffect, useState } from "react";
  *
  * Se autoabastece con su propio `useEffect` en vez de recibir la lista como
  * prop desde `/perfil` (server component): el mismo patrón que ya usan
- * `LikedItemsBoard` y `UserMenu` en este repo, y aquí evita que la carga de
+ * `SignalsBoard` y `UserMenu` en este repo, y aquí evita que la carga de
  * `/perfil` dependa de una tabla que no es tenant.
  */
 

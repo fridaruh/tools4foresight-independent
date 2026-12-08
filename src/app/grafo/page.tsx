@@ -12,17 +12,17 @@ export default async function GrafoPage() {
     return Promise.all([
       // Solo publicadas (decision de Frida, 2026-08-19): el grafo es sobre la vista
       // curada que ve un miembro, no sobre el catalogo crudo.
-      tx.likedItem.findMany({
+      tx.signal.findMany({
         where: { publishStatus: "published", embeddedAt: { not: null } },
         select: {
           id: true,
-          contentTitle: true,
-          tweetText: true,
+          title: true,
+          url: true,
           category: true,
           tldr: true,
           clusterId: true,
           vitality: true,
-          contentPublishedAt: true,
+          articlePublishedAt: true,
         },
       }),
       // El filtro por estado de ambos extremos cubre la ventana entre despublicar
@@ -38,19 +38,19 @@ export default async function GrafoPage() {
         orderBy: [{ status: "asc" }, { size: "desc" }, { name: "asc" }],
         select: { id: true, name: true, summary: true, size: true, status: true },
       }),
-      tx.likedItem.count({ where: { publishStatus: "published", embeddedAt: null } }),
+      tx.signal.count({ where: { publishStatus: "published", embeddedAt: null } }),
     ]);
   });
 
   const payload: GraphPayload = {
     nodes: items.map((item) => ({
       id: item.id,
-      label: item.contentTitle ?? item.tweetText.slice(0, 90),
+      label: item.title ?? item.url.slice(0, 90),
       category: item.category,
       tldr: item.tldr,
       clusterId: item.clusterId,
       vitality: item.vitality,
-      publishedAt: item.contentPublishedAt?.toISOString() ?? null,
+      publishedAt: item.articlePublishedAt?.toISOString() ?? null,
     })),
     links: links.map((link) => ({ source: link.itemAId, target: link.itemBId, score: link.score })),
     clusters,

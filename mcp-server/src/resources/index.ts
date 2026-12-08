@@ -4,7 +4,7 @@
  * A diferencia de las tools (que un agente llama solo), un resource es para que
  * una PERSONA lo adjunte a mano como contexto en Claude Desktop/Cursor. Por eso
  * el contenido es markdown legible y reusa `src/format/` en vez de inventar un
- * formato nuevo aquí: la misma regla de "~fecha estimada" o "fósil, no borrado"
+ * formato nuevo aquí: la misma regla de "fósil, no borrado"
  * debe leerse igual la pida una tool o la adjunte una persona.
  */
 import { ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -14,7 +14,7 @@ import type { ToolContext } from "../tools/context.js";
 import type { HorizonKey, MetaDTO } from "../client/types.js";
 import { formatSignalCounts } from "../format/meta.js";
 import { renderGlossaryMarkdown } from "../domain/glossary.js";
-import { formatDateTime, formatEstimatedDate } from "../format/shared.js";
+import { formatDate, formatDateTime } from "../format/shared.js";
 import { formatSignalDetail, formatSignalList } from "../format/signal.js";
 import { formatHorizon, formatHorizonsOverview, formatMacroTheme, formatThemeDetail } from "../format/theme.js";
 
@@ -77,13 +77,13 @@ const HORIZON_KEYS: readonly HorizonKey[] = ["H1", "H2", "H3"];
  * dos conteos de señales: vienen de `format/meta.ts`, compartidos con
  * `get_corpus_overview`, porque es justo la pieza que se rompió en las dos
  * vistas a la vez cuando estaba duplicada. Las fechas salen de
- * `format/shared.ts` para no reinventar `~18 ago 2026`.
+ * `format/shared.ts` para no reinventar `18 ago 2026`.
  */
 function renderOverview(meta: MetaDTO): string {
   const { counts, domain } = meta;
   const range =
-    meta.dateRange.earliestLikedAt && meta.dateRange.latestLikedAt
-      ? `${formatEstimatedDate(meta.dateRange.earliestLikedAt)} — ${formatEstimatedDate(meta.dateRange.latestLikedAt)}`
+    meta.dateRange.earliestAddedAt && meta.dateRange.latestAddedAt
+      ? `${formatDate(meta.dateRange.earliestAddedAt)} — ${formatDate(meta.dateRange.latestAddedAt)}`
       : "sin señales todavía";
   const lastRun = meta.lastGraphRunAt ? formatDateTime(meta.lastGraphRunAt) : "sin corridas todavía";
 

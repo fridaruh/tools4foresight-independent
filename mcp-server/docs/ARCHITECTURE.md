@@ -133,14 +133,14 @@ confusos; en el peor **manda la clave de un usuario a un host que no es el suyo*
 Así que la variable es obligatoria y el mensaje de error dice exactamente qué
 poner. Cuando el dominio esté fijo, se puede reconsiderar — no antes.
 
-### Por qué el cursor es compuesto `(likedAt, id)`
+### Por qué el cursor es compuesto `(addedAt, id)`
 
-`likedAt` es una **estimación** con empates frecuentes: varios ítems históricos
-comparten fecha. Un cursor sobre un campo no único **se salta las filas
-empatadas** que quedaron del otro lado del corte. El par `(likedAt, id)` sí es
+`addedAt` no es único: una carga de lista o de CSV mete muchas señales con la
+misma fecha. Un cursor sobre un campo no único **se salta las filas
+empatadas** que quedaron del otro lado del corte. El par `(addedAt, id)` sí es
 un orden total, así que "la fila siguiente" está definida sin ambigüedad.
 
-Las listas que no ordenan por `likedAt` (temas, snapshots) usan un cursor por id
+Las listas que no ordenan por `addedAt` (temas, snapshots) usan un cursor por id
 con un prefijo distinto (`v1i` en vez de `v1`), para que pegar un cursor del
 endpoint equivocado dé un 400 claro en vez de una página silenciosamente mal.
 

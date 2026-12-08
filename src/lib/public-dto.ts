@@ -2,7 +2,7 @@
  * Frontera de seguridad de la API pública (/api/public/v1/**) y del MCP remoto.
  *
  * Regla de oro: **si un campo no está tipado aquí, no sale por la API**. Los route
- * handlers nunca deben pasar un `LikedItem`/`SemanticCluster`/... de Prisma tal cual
+ * handlers nunca deben pasar un `Signal`/`SemanticCluster`/... de Prisma tal cual
  * a `NextResponse.json`; siempre pasan por un `select` explícito de este archivo y
  * luego por el mapper correspondiente. Así una migración que agrega una columna
  * nueva no se cuela sola en el JSON: hay que decidir a mano si entra al DTO.
@@ -30,16 +30,20 @@
  * - `enrichDiscarded`      -> estado de la mesa de trabajo interna del usuario
  *                              ("esto lo tiré de la tabla de enriquecimiento"), no
  *                              es un dato de foresight.
- * - `likeRank`             -> orden crudo de ingesta de X, sin valor para un lector.
- * - `detectedAt`           -> timestamp de infraestructura (cuándo lo vio el poller),
- *                              no del dominio; `likedAt`/`tweetCreatedAt` ya cubren
- *                              "cuándo pasó" para quien consume la API.
+ * - `addedByUserId`        -> id de la PERSONA que cargó el enlace. La API es de
+ *                              contenido del banco (que es de la organización), no
+ *                              de quién hizo qué dentro de ella; y un id de usuario
+ *                              es un identificador de cuenta, la misma familia que
+ *                              `ownerId`.
+ * - `bodyText`             -> texto extraído del artículo (~8k caracteres). Es
+ *                              material de terceros a granel: sirve al pipeline
+ *                              (análisis, embeddings), no a quien lee la API, y
+ *                              multiplicaría el tamaño de cada respuesta. Si algún
+ *                              día sale, que sea con un endpoint y una decisión
+ *                              propios.
  * - `*Source` (tldrSource, impactSource, whyMattersSource, categorySource,
  *   pestelSource, tagsSource) -> "auto" vs "manual" es un detalle editorial del
- *                              pipeline, no información de foresight. La única
- *                              excepción es `likedAtSource`, que SÍ se expone
- *                              porque califica un dato que ya se expone y que es
- *                              una estimación (ver `SignalSummaryDTO.likedAt`).
+ *                              pipeline, no información de foresight.
  * - `*GeneratedAt` (tldrGeneratedAt, impactGeneratedAt, whyMattersGeneratedAt,
  *   tagsGeneratedAt, categorizedAt) -> procedencia del pipeline, misma familia que
  *                              los `*Source`: dicen cuándo corrió un job, no cuándo
@@ -47,7 +51,7 @@
  * - `fetchStatus`/`fetchedAt` -> estado del scraper de metadata del link, ruido de
  *                              infraestructura.
  * - `membersHash`          -> hash interno de linaje de `SemanticCluster`.
- * - `createdAt`/`updatedAt` -> metadatos de fila, no de dominio (ya existe `likedAt`,
+ * - `createdAt`/`updatedAt` -> metadatos de fila, no de dominio (ya existe `addedAt`,
  *                              `firstSeenAt`, `takenAt`, etc. para lo que importa).
  * - Todo lo de `users`/`sessions`/`accounts`/`api_keys`/`user_quotas`/`usage_events`
  *                          -> la API pública es de *contenido*: nunca de cuentas,
@@ -76,6 +80,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { HORIZON_LABELS, isHorizon, type HorizonKey } from "@/lib/horizons";
 import { normalizePestel, type PestelDimension } from "@/config/pestel";
 import { MIN_CLUSTER_SIZE } from "@/lib/jobs/clusters";
+import type { SignalSource } from "@/lib/signal-input";
 
 export const PUBLIC_API_VERSION = "v1" as const;
 
@@ -107,15 +112,15 @@ export function scoreStrength(score: number): "fuerte" | "media" | "debil" {
 }
 
 /**
- * `contentTitle` si existe (no vacío tras trim); si no, los primeros 120 caracteres
- * de `tweetText`, cortando en el último espacio para no partir una palabra a la
- * mitad, con `…` al final. Si `tweetText` ya cabe en 120 caracteres, se devuelve tal
- * cual (sin agregar el `…`, porque no se cortó nada).
+ * `title` (el del artículo) si existe (no vacío tras trim); si no, la URL —lo único
+ * que seguro tiene una señal— recortada a 120 caracteres, cortando en el último
+ * espacio si lo hay, con `…` al final. Si ya cabe en 120 caracteres, se devuelve
+ * tal cual (sin agregar el `…`, porque no se cortó nada).
  */
-export function deriveTitle(contentTitle: string | null, tweetText: string): string {
-  const trimmedTitle = contentTitle?.trim();
+export function deriveTitle(title: string | null, url: string): string {
+  const trimmedTitle = title?.trim();
   if (trimmedTitle) return trimmedTitle;
-  return truncateAtWord(tweetText, 120);
+  return truncateAtWord(url, 120);
 }
 
 function truncateAtWord(text: string, maxLength: number): string {
@@ -130,14 +135,12 @@ function truncateAtWord(text: string, maxLength: number): string {
 // literales que el dominio documenta. Si algún día llega un valor fuera de lo
 // esperado (dato corrupto, migración a medias) cae al valor más conservador en vez
 // de reventar la respuesta.
-function toSignalSource(value: string): "x_like" | "manual" {
-  return value === "manual" ? "manual" : "x_like";
-}
-function toLikedAtSource(value: string): "tweet_date" | "ordered" {
-  return value === "ordered" ? "ordered" : "tweet_date";
+/** Por qué camino entró la señal. Lo desconocido cae a `single` (el caso base). */
+function toSignalSource(value: string): SignalSource {
+  return value === "list" || value === "csv" ? value : "single";
 }
 /**
- * `liked_items.publish_status` es `String` con default `'pending'`. Cualquier cosa
+ * `signals.publish_status` es `String` con default `'pending'`. Cualquier cosa
  * distinta de `'published'` se reporta como `pending`: el valor conservador aquí es
  * "todavía no lo revisé", no al revés.
  */
@@ -172,20 +175,23 @@ function dateToIsoOrNull(value: Date | null | undefined): string | null {
 
 // =================================== Señal =========================================
 
-/** Los dos estados de `liked_items.publish_status`. Ver el bloque de cabecera. */
+/** Los dos estados de `signals.publish_status`. Ver el bloque de cabecera. */
 export type PublishStatus = "published" | "pending";
 
 export type SignalSummaryDTO = {
   id: string;
-  source: "x_like" | "manual";
+  /** Por qué camino entró al banco: un enlace suelto, una lista pegada o un CSV. */
+  source: SignalSource;
+  /** Título del artículo o, si no se pudo leer, la URL recortada. */
   title: string;
+  /** URL canónica: la identidad de la señal dentro del banco. */
   url: string;
-  authorHandle: string;
-  authorName: string | null;
-  /** OJO: estimada. Ver `likedAtEstimated`/`likedAtSource`. */
-  likedAt: string;
-  likedAtEstimated: true;
-  likedAtSource: "tweet_date" | "ordered";
+  /** Host de `url` sin `www.` (p. ej. `theverge.com`). */
+  domain: string;
+  /** Cuándo entró al banco. EXACTA (no es una estimación). */
+  addedAt: string;
+  /** Fecha del artículo según su metadata. `null` si el sitio no la publica. */
+  articlePublishedAt: string | null;
   category: string | null;
   pestel: string[];
   /** Etiquetas libres generadas por el pipeline (3–5). Vacío si aún no se generaron. */
@@ -198,39 +204,31 @@ export type SignalSummaryDTO = {
 };
 
 export type SignalDetailDTO = SignalSummaryDTO & {
-  tweetId: string;
-  tweetText: string;
-  tweetUrl: string;
-  tweetCreatedAt: string | null;
-  mediaUrls: string[];
-  contentUrl: string | null;
-  contentTitle: string | null;
-  contentDescription: string | null;
-  contentImageUrl: string | null;
-  contentPublishedAt: string | null;
+  description: string | null;
+  imageUrl: string | null;
+  /** Nota libre de quien la agregó (o la columna de notas del CSV). */
+  notes: string | null;
   categoryConfidence: number | null;
   categoryReasoning: string | null;
   whyMatters: string | null;
   impact: string | null;
+  /** Cuándo se PUBLICÓ en el banco (publishStatus). No es la fecha del artículo. */
   publishedAt: string | null;
   vitalityAt: string | null;
   neighborCount: number;
 };
 
 /** Select mínimo para armar un `SignalSummaryDTO`. Explícito a propósito: así
- *  `embedding`, `ownerId` (y cualquier columna nueva) no pueden colarse nunca por
- *  accidente. */
+ *  `embedding`, `ownerId`, `addedByUserId`, `bodyText` (y cualquier columna nueva)
+ *  no pueden colarse nunca por accidente. */
 export const SIGNAL_SUMMARY_SELECT = {
   id: true,
   source: true,
-  tweetText: true,
-  tweetUrl: true,
-  contentUrl: true,
-  contentTitle: true,
-  authorHandle: true,
-  authorName: true,
-  likedAt: true,
-  likedAtSource: true,
+  url: true,
+  domain: true,
+  title: true,
+  addedAt: true,
+  articlePublishedAt: true,
   category: true,
   pestel: true,
   tags: true,
@@ -245,39 +243,34 @@ export const SIGNAL_SUMMARY_SELECT = {
       horizon: true,
     },
   },
-} satisfies Prisma.LikedItemSelect;
+} satisfies Prisma.SignalSelect;
 
 /** Superset de `SIGNAL_SUMMARY_SELECT` con las columnas que solo salen en detalle. */
 export const SIGNAL_DETAIL_SELECT = {
   ...SIGNAL_SUMMARY_SELECT,
-  tweetId: true,
-  tweetCreatedAt: true,
-  mediaUrls: true,
-  contentDescription: true,
-  contentImageUrl: true,
-  contentPublishedAt: true,
+  description: true,
+  imageUrl: true,
+  notes: true,
   categoryConfidence: true,
   categoryReasoning: true,
   whyMatters: true,
   impact: true,
   publishedAt: true,
   vitalityAt: true,
-} satisfies Prisma.LikedItemSelect;
+} satisfies Prisma.SignalSelect;
 
-type SignalSummaryRow = Prisma.LikedItemGetPayload<{ select: typeof SIGNAL_SUMMARY_SELECT }>;
-type SignalDetailRow = Prisma.LikedItemGetPayload<{ select: typeof SIGNAL_DETAIL_SELECT }>;
+type SignalSummaryRow = Prisma.SignalGetPayload<{ select: typeof SIGNAL_SUMMARY_SELECT }>;
+type SignalDetailRow = Prisma.SignalGetPayload<{ select: typeof SIGNAL_DETAIL_SELECT }>;
 
 export function toSignalSummary(item: SignalSummaryRow): SignalSummaryDTO {
   return {
     id: item.id,
     source: toSignalSource(item.source),
-    title: deriveTitle(item.contentTitle, item.tweetText),
-    url: item.contentUrl ?? item.tweetUrl,
-    authorHandle: item.authorHandle,
-    authorName: item.authorName,
-    likedAt: item.likedAt.toISOString(),
-    likedAtEstimated: true,
-    likedAtSource: toLikedAtSource(item.likedAtSource),
+    title: deriveTitle(item.title, item.url),
+    url: item.url,
+    domain: item.domain,
+    addedAt: item.addedAt.toISOString(),
+    articlePublishedAt: dateToIsoOrNull(item.articlePublishedAt),
     category: item.category,
     pestel: normalizePestel(item.pestel),
     tags: item.tags,
@@ -300,16 +293,9 @@ export function toSignalSummary(item: SignalSummaryRow): SignalSummaryDTO {
 export function toSignalDetail(item: SignalDetailRow, neighborCount: number): SignalDetailDTO {
   return {
     ...toSignalSummary(item),
-    tweetId: item.tweetId,
-    tweetText: item.tweetText,
-    tweetUrl: item.tweetUrl,
-    tweetCreatedAt: dateToIsoOrNull(item.tweetCreatedAt),
-    mediaUrls: item.mediaUrls,
-    contentUrl: item.contentUrl,
-    contentTitle: item.contentTitle,
-    contentDescription: item.contentDescription,
-    contentImageUrl: item.contentImageUrl,
-    contentPublishedAt: dateToIsoOrNull(item.contentPublishedAt),
+    description: item.description,
+    imageUrl: item.imageUrl,
+    notes: item.notes,
     categoryConfidence: decimalToNumberOrNull(item.categoryConfidence),
     categoryReasoning: item.categoryReasoning,
     whyMatters: item.whyMatters,
@@ -679,13 +665,13 @@ export type GraphDTO = {
  *  solo viaja `vitality`/`clusterId`/`category` y el horizonte del tema, si tiene. */
 export const GRAPH_NODE_SELECT = {
   id: true,
-  contentTitle: true,
-  tweetText: true,
+  title: true,
+  url: true,
   vitality: true,
   clusterId: true,
   category: true,
   cluster: { select: { horizon: true } },
-} satisfies Prisma.LikedItemSelect;
+} satisfies Prisma.SignalSelect;
 
 /** Aristas = `semantic_links` del tenant. El handler de `/graph` las acota a pares de
  *  nodos ya devueltos, y los nodos ya pasaron por la visibilidad del rol
@@ -696,13 +682,13 @@ export const GRAPH_EDGE_SELECT = {
   score: true,
 } satisfies Prisma.SemanticLinkSelect;
 
-type GraphNodeRow = Prisma.LikedItemGetPayload<{ select: typeof GRAPH_NODE_SELECT }>;
+type GraphNodeRow = Prisma.SignalGetPayload<{ select: typeof GRAPH_NODE_SELECT }>;
 type GraphEdgeRow = Prisma.SemanticLinkGetPayload<{ select: typeof GRAPH_EDGE_SELECT }>;
 
 export function toGraphNode(item: GraphNodeRow): GraphNodeDTO {
   return {
     id: item.id,
-    title: deriveTitle(item.contentTitle, item.tweetText),
+    title: deriveTitle(item.title, item.url),
     vitality: item.vitality,
     themeId: item.clusterId,
     category: item.category,
@@ -744,7 +730,8 @@ export type MetaDTO = {
     snapshots: number;
   };
   lastGraphRunAt: string | null;
-  dateRange: { earliestLikedAt: string | null; latestLikedAt: string | null };
+  /** Extremos de `addedAt` (exactos) de las señales que el rol ve. */
+  dateRange: { earliestAddedAt: string | null; latestAddedAt: string | null };
   domain: {
     halfLifeDays: number;
     orphanHalfLifeDays: number;
@@ -758,7 +745,7 @@ export type MetaDTO = {
 export type MetaInput = {
   counts: MetaDTO["counts"];
   lastGraphRunAt: Date | null;
-  dateRange: { earliestLikedAt: Date | null; latestLikedAt: Date | null };
+  dateRange: { earliestAddedAt: Date | null; latestAddedAt: Date | null };
 };
 
 export function toMeta(input: MetaInput): MetaDTO {
@@ -768,8 +755,8 @@ export function toMeta(input: MetaInput): MetaDTO {
     counts: input.counts,
     lastGraphRunAt: dateToIsoOrNull(input.lastGraphRunAt),
     dateRange: {
-      earliestLikedAt: dateToIsoOrNull(input.dateRange.earliestLikedAt),
-      latestLikedAt: dateToIsoOrNull(input.dateRange.latestLikedAt),
+      earliestAddedAt: dateToIsoOrNull(input.dateRange.earliestAddedAt),
+      latestAddedAt: dateToIsoOrNull(input.dateRange.latestAddedAt),
     },
     domain: {
       halfLifeDays: HALF_LIFE_DAYS,

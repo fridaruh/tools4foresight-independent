@@ -2,20 +2,23 @@ import { PublicApiError } from "@/lib/public-api-auth";
 import type { TenantTx } from "@/lib/tenant-db";
 import { seesUnpublishedSignals, signalVisibilityWhere, type SignalViewer } from "@/lib/public-visibility";
 
-// Cursor keyset compuesto `(likedAt, id)`. `likedAt` no es único —es una
-// estimación de cuándo se dio el like y tiene empates—, así que un cursor de un
-// solo campo se saltaría filas al paginar. El id desempata y hace el orden total
-// y estable.
+// Cursor keyset compuesto `(addedAt, id)`. `addedAt` es exacta pero no única —un
+// CSV entra entero en el mismo instante—, así que un cursor de un solo campo se
+// saltaría filas al paginar. El id desempata y hace el orden total y estable.
+//
+// El formato (`v1|<fecha ISO>|<id>`) no cambió con la Fase 3: para las señales
+// migradas `addedAt` = el viejo `likedAt`, así que un cursor emitido antes sigue
+// apuntando al mismo sitio.
 const CURSOR_VERSION = "v1";
 
 export const DEFAULT_LIMIT = 25;
 export const MAX_LIMIT = 100;
 
-export type CursorRow = { likedAt: Date; id: string };
+export type CursorRow = { addedAt: Date; id: string };
 
-/** Cursor opaco en base64url: `v1|<likedAt ISO>|<id>`. No es (ni debe leerse como) un id de Prisma. */
+/** Cursor opaco en base64url: `v1|<addedAt ISO>|<id>`. No es (ni debe leerse como) un id de Prisma. */
 export function encodeCursor(row: CursorRow): string {
-  const raw = `${CURSOR_VERSION}|${row.likedAt.toISOString()}|${row.id}`;
+  const raw = `${CURSOR_VERSION}|${row.addedAt.toISOString()}|${row.id}`;
   return Buffer.from(raw, "utf8").toString("base64url");
 }
 
@@ -42,12 +45,12 @@ export function decodeCursor(rawCursor: string): CursorRow {
     throw new PublicApiError("invalid_parameter", "El cursor está corrupto.", 400, "cursor");
   }
 
-  const likedAt = new Date(isoDate);
-  if (Number.isNaN(likedAt.getTime())) {
+  const addedAt = new Date(isoDate);
+  if (Number.isNaN(addedAt.getTime())) {
     throw new PublicApiError("invalid_parameter", "El cursor está corrupto.", 400, "cursor");
   }
 
-  return { likedAt, id };
+  return { addedAt, id };
 }
 
 /**
@@ -81,7 +84,7 @@ export function parseLimit(
 }
 
 /**
- * Cursor por id para las listas que NO ordenan por `likedAt` (temas,
+ * Cursor por id para las listas que NO ordenan por `addedAt` (temas,
  * snapshots). Prisma solo necesita el id de la fila de referencia: traduce ese
  * id a los valores de las columnas del `orderBy` y compara contra el par
  * completo, así que el cursor no tiene que cargar el valor de ordenamiento.
@@ -123,7 +126,7 @@ export async function assertCursorRowVisible(
   viewer: SignalViewer,
 ): Promise<void> {
   if (seesUnpublishedSignals(viewer)) return;
-  const row = await tx.likedItem.findFirst({
+  const row = await tx.signal.findFirst({
     where: { AND: [{ id: cursorId }, signalVisibilityWhere(viewer)] },
     select: { id: true },
   });

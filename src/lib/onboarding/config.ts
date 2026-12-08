@@ -9,7 +9,8 @@
  * El orden de `MODULE_INTROS` es el **ciclo de vida de una señal**, no el de la
  * navegación: Sistema → Catálogo → Categorías → Análisis → Grafo → Horizontes.
  * La nav empieza por Catálogo porque es la pantalla del día a día; la guía
- * empieza por Sistema porque sin conexión no hay nada que ver. De este orden
+ * empieza por Sistema porque ahí se cargan los enlaces y sin señales no hay nada
+ * que ver. De este orden
  * salen los "Paso N" y la numeración del widget.
  *
  * Capturas reales en public/onboarding/ (regenerar con `npm run seed:demo && npm run shots:onboarding`).
@@ -38,8 +39,6 @@ export type IconKey = ModuleKey | "guia" | "nav";
  * los reduce a booleano con `factSatisfied` (número > 0 = hecho).
  */
 export type OnboardingFacts = {
-  /** Hay un token de X guardado para el tenant. */
-  xConnected: boolean;
   /** Señales en el catálogo. */
   itemCount: number;
   /** Señales publicadas (las que entran al grafo). */
@@ -58,7 +57,6 @@ export type OnboardingFacts = {
 export type FactKey = keyof OnboardingFacts;
 
 export const EMPTY_FACTS: OnboardingFacts = {
-  xConnected: false,
   itemCount: 0,
   publishedCount: 0,
   hasGraph: false,
@@ -106,10 +104,11 @@ export const MODULE_INTROS: ModuleIntro[] = [
     title: "Paso 1 · Sistema",
     icon: "sistema",
     description:
-      "Aquí vive la conexión con X, tus cuotas del día y el estado de cada corrida del pipeline.",
-    antes: "Ten a la mano tu cuenta de X.",
-    cta: { label: "Conectar mi cuenta de X", href: "/conexion" },
-    actions: [{ id: "sistema:action", label: "Conecta tu cuenta de X", fact: "xConnected" }],
+      "Aquí cargas enlaces en lote desde un CSV, ves tus cuotas del día y el estado de cada corrida del pipeline.",
+    antes:
+      "Ten a la mano un CSV con una URL por fila. Para un enlace suelto, usa el formulario de la tabla de Análisis.",
+    cta: { label: "Cargar mis enlaces", href: "/conexion" },
+    actions: [{ id: "sistema:action", label: "Carga tus primeros enlaces", fact: "itemCount" }],
   },
   {
     key: "catalogo",
@@ -118,9 +117,9 @@ export const MODULE_INTROS: ModuleIntro[] = [
     title: "Paso 2 · Catálogo",
     icon: "catalogo",
     description:
-      "Todo lo que le diste like en X, tal cual llega: tweet, autor, link y fecha estimada del like. La primera ingesta trae hasta tres meses de historial; después entra lo nuevo cada mañana.",
+      "Todas las señales de tu organización: título, fuente, enlace y la fecha exacta en que entraron al banco. Cada mañana el pipeline lee los enlaces nuevos, los clasifica y los analiza.",
     antes:
-      'Si acabas de conectar X, dispara la primera corrida desde Sistema con "Correr mi pipeline" en vez de esperar a las 06:00 UTC.',
+      'Si acabas de cargar enlaces, dispara la primera corrida desde Sistema con "Correr mi pipeline" en vez de esperar al cron de la mañana.',
     cta: { label: "Ver mi catálogo", href: "/" },
     actions: [
       { id: "catalogo:action", label: "Ten tu primera señal en el catálogo", fact: "itemCount" },
@@ -133,7 +132,7 @@ export const MODULE_INTROS: ModuleIntro[] = [
     title: "Paso 3 · Categorías",
     icon: "categorias",
     description:
-      "Tu catálogo de categorías es lo que el modelo usa para clasificar. Arranca con una plantilla de diez; edítala con tu vocabulario y tus ejemplos y la siguiente corrida clasifica mejor. Arriba ves de dónde vienen tus señales: dominios y cuentas.",
+      "Tu catálogo de categorías es lo que el modelo usa para clasificar. Arranca con una plantilla de diez; edítala con tu vocabulario y tus ejemplos y la siguiente corrida clasifica mejor. Arriba ves de dónde vienen tus señales: los dominios que más guardas.",
     antes:
       "Piensa en 5–8 temas que de verdad sigues. Una categoría con buena descripción y dos ejemplos reales vale más que diez genéricas.",
     cta: { label: "Revisar mis categorías", href: "/categorias" },
@@ -285,14 +284,14 @@ export const TOUR_STEPS: TourStep[] = [
     bubble: "Tu banco de señales en menos de 5 minutos",
     bubbleHighlight: "5 minutos",
     description:
-      'Tools 4 Foresight convierte lo que le das like en X en señales de foresight: categorizadas, analizadas y conectadas en un mapa de temas. Te enseño cómo funciona en un par de minutos. Dale a "Siguiente" cuando quieras.',
+      'Tools 4 Foresight convierte los enlaces que guarda tu organización en señales de foresight: categorizadas, analizadas y conectadas en un mapa de temas. Te enseño cómo funciona en un par de minutos. Dale a "Siguiente" cuando quieras.',
     cta: "Siguiente",
   },
   {
     title: "Así fluye una señal en Tools 4 Foresight",
     flow: [
-      "Conecta tu cuenta de X en Sistema",
-      "La ingesta trae tus likes al Catálogo",
+      "Agregas enlaces: uno a uno en Análisis o en lote con un CSV en Sistema",
+      "El pipeline lee cada enlace y lo deja en el Catálogo",
       "El modelo categoriza cada señal con tu catálogo de Categorías",
       "En Análisis revisas TL;DR, impacto y por qué importa, y publicas lo que vale",
       "El Grafo agrupa lo publicado en temas por similitud",
@@ -317,7 +316,7 @@ export const TOUR_STEPS: TourStep[] = [
     imageLabel: "Navegación",
     icon: "nav",
     description:
-      "Arriba tienes las pestañas, ordenadas igual que el flujo: Catálogo, Análisis, Grafo, Horizontes, Categorías y Sistema. Empieza por Sistema: ahí conectas tu cuenta de X.",
+      "Arriba tienes las pestañas, ordenadas igual que el flujo: Catálogo, Análisis, Grafo, Horizontes, Categorías y Sistema. Empieza por Sistema: ahí cargas tus primeros enlaces.",
     cta: "Empezar",
   },
 ];

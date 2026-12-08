@@ -66,7 +66,7 @@ async function handler(
   const sort = parseSort(params.get("sort"));
   const limit = parseLimit(params.get("limit"));
   const rawCursor = params.get("cursor");
-  // Cursor por id (`v1i…`), distinto del `v1…` de las listas por `likedAt`: pegar
+  // Cursor por id (`v1i…`), distinto del `v1…` de las listas por `addedAt`: pegar
   // aquí un cursor de /signals da un 400 claro en vez de una página mal cortada.
   const cursorId = rawCursor ? decodeIdCursor(rawCursor) : null;
 

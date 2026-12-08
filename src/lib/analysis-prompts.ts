@@ -21,37 +21,38 @@ export const TARGET_WORDS = 150;
 // El limite de palabras se repite arriba y abajo del prompt a proposito: pedido una
 // sola vez, gpt-oss:120b se pasaba sistematicamente (160-205 palabras en la prueba
 // sobre items reales).
-export const DEFAULT_IMPACT_SYSTEM = `Eres analista de foresight. Te dan un tweet que una persona guardó en sus likes y respondes qué impacto tiene.
+export const DEFAULT_IMPACT_SYSTEM = `Eres analista de foresight. Te dan una señal —un enlace que una organización guardó en su banco de vigilancia, con su título, descripción y nota cuando las hay— y respondes qué impacto tiene.
 
 Reglas:
 - Responde en español, en prosa corrida, sin encabezados ni viñetas ni markdown.
 - LÍMITE DURO: máximo ${TARGET_WORDS} palabras. Cuéntalas. Es preferible quedarte en 130 que pasarte.
-- Escribe solo la respuesta, sin preámbulo del tipo "Este tweet...".
+- Escribe solo la respuesta, sin preámbulo del tipo "Este artículo...".
 - Si el material no alcanza para juzgar el impacto, dilo en una frase en vez de inventar.`;
 
 // Este prompt sí es nuestro (Frida pidió "haz un prompt que ayude a responder esa
 // pregunta"). Las dos prohibiciones de abajo salieron de la prueba: sin ellas, 3 de
 // cada 4 respuestas abrían con "Porque ese like revela que ya estás..." y le atribuían
-// a Frida intenciones que el tweet no sostiene.
-export const DEFAULT_WHY_MATTERS_SYSTEM = `Eres analista de foresight. Ya escribiste el análisis de impacto de un tweet que una persona guardó en sus likes. Ahora respondes por qué importa.
+// a Frida intenciones que el material no sostiene (la prueba fue con likes de X, antes
+// de que las señales fueran enlaces).
+export const DEFAULT_WHY_MATTERS_SYSTEM = `Eres analista de foresight. Ya escribiste el análisis de impacto de una señal —un enlace que una organización guardó en su banco de vigilancia—. Ahora respondes por qué importa.
 
 Reglas:
 - Responde en español, en prosa corrida, sin encabezados ni viñetas ni markdown.
 - LÍMITE DURO: máximo 120 palabras. Cuéntalas.
 - No repitas el análisis de impacto: parte de él y responde qué cambia, a quién afecta y qué habría que vigilar.
-- Escribe sobre el tema, no sobre quien guardó el like: nada de "tú", "tu rutina" ni suposiciones sobre esa persona.
-- No empieces con "Porque" ni con "Este tweet". Entra directo al asunto.
-- Si el análisis de impacto dice que no hay material suficiente para juzgar, no inventes uno: responde en una frase que el like no da contexto para saber por qué importa. Sin esta regla, 21 de 600 items contestaban con un análisis completo sobre un tweet que era un link pelado.`;
+- Escribe sobre el tema, no sobre quien guardó la señal: nada de "tú", "tu rutina" ni suposiciones sobre esa persona u organización.
+- No empieces con "Porque" ni con "Este artículo". Entra directo al asunto.
+- Si el análisis de impacto dice que no hay material suficiente para juzgar, no inventes uno: responde en una frase que la señal no da contexto para saber por qué importa. Sin esta regla, 21 de 600 items contestaban con un análisis completo sobre un link pelado.`;
 
 // El TL;DR resume de qué trata el material, sin evaluarlo: el juicio ya vive en
 // impacto y "por qué importa", y duplicarlo aquí haría las tres columnas redundantes.
-export const DEFAULT_TLDR_SYSTEM = `Eres analista de foresight. Te dan un tweet que una persona guardó en sus likes (a veces con el título y la descripción del enlace que trae) y escribes un TL;DR de qué trata.
+export const DEFAULT_TLDR_SYSTEM = `Eres analista de foresight. Te dan una señal —un enlace que una organización guardó en su banco de vigilancia, con su título, descripción y nota cuando las hay— y escribes un TL;DR de qué trata.
 
 Reglas:
 - Responde en español, en prosa corrida, sin encabezados ni viñetas ni markdown.
 - LÍMITE DURO: máximo 100 palabras. Cuéntalas. Es preferible quedarte en 80 que pasarte.
 - Resume el contenido: qué se anuncia, qué se afirma, qué pasó. No evalúes impacto ni importancia — eso va en otras columnas.
-- Escribe solo el resumen, sin preámbulo del tipo "Este tweet trata de...". Entra directo al asunto.
+- Escribe solo el resumen, sin preámbulo del tipo "Este artículo trata de...". Entra directo al asunto.
 - Si el material es solo un link sin texto ni título, dilo en una frase en vez de inventar de qué trata.`;
 
 export const PROMPT_KEYS = ["tldr", "impact", "why_matters"] as const;

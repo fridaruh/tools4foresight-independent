@@ -69,8 +69,7 @@
  *   - `rate_limits`, `platform_flags`: no son de tenant, son de la plataforma.
  *     No guardan nada de nadie (un contador por IP/email, un flag global).
  *   - `_prisma_migrations`: metadata de Prisma.
- * Toda tabla del BANCO (`owner_id`, o `user_id` en las dos tablas legadas de X)
- * sí tiene política — la lista
+ * Toda tabla del BANCO (`owner_id`) sí tiene política — la lista
  * es exactamente `TENANT_MODEL_FIELD` de abajo, y `scripts/qa-tenant-isolation.ts`
  * la verifica contra la DB en cada corrida de `npm run qa` comparando ambos
  * conjuntos: si una tabla nueva se olvida de su política, o si alguien agrega una
@@ -138,7 +137,7 @@ export type WithOwnerOptions = {
  * las políticas de RLS. Es la única forma segura de correr SQL crudo.
  *
  *   const items = await withOwner(user.orgId, (tx) =>
- *     tx.$queryRaw`SELECT id FROM liked_items WHERE publish_status = 'published'`
+ *     tx.$queryRaw`SELECT id FROM signals WHERE publish_status = 'published'`
  *   );
  */
 export async function withOwner<T>(
@@ -214,8 +213,7 @@ function platformPrisma(): PrismaClient {
  *     createOrganization / seed-tenant.ts), cuando todavía no hay tenant que fijar;
  *   - el panel de plataforma / los scripts de operación (platform_admin, Fase 5);
  *   - el dispatcher de crons, para enumerar tenants elegibles;
- *   - chequeos puntuales que por definición cruzan tenants (p. ej. "¿esta cuenta
- *     de X ya está conectada a otra org?" en el callback de X).
+ *   - chequeos puntuales que por definición cruzan tenants (QA, auditorías).
  *
  * Nunca para servir el banco de un usuario final, y nunca con SQL armado a partir
  * de input del usuario: todo lo que corre aquí adentro ve todos los bancos.
@@ -265,14 +263,11 @@ function assertOwnerId(ownerId: string): void {
  * Modelo de Prisma -> nombre del campo que guarda al dueño (= id de ORGANIZACIÓN).
  * Si agregas un modelo de tenant al schema, agrégalo AQUÍ y a la migración de RLS.
  *
- * `ingestionCursor` / `xAuthToken` son legado de X (se borran en la Fase 3):
- * conservan la columna `user_id` por no invertir en ellas, pero su valor es el id
- * de la organización (FK a `organizations`), igual que `owner_id` en el resto.
  * `organizations` y `memberships` NO están aquí: no llevan RLS (ver cabecera).
  */
 export const TENANT_MODEL_FIELD = {
-  likedItem: "ownerId",
-  likedItemCustomField: "ownerId",
+  signal: "ownerId",
+  signalCustomField: "ownerId",
   customFieldDefinition: "ownerId",
   category: "ownerId",
   semanticLink: "ownerId",
@@ -283,8 +278,6 @@ export const TENANT_MODEL_FIELD = {
   graphSnapshotMember: "ownerId",
   promptSetting: "ownerId",
   jobRun: "ownerId",
-  ingestionCursor: "userId",
-  xAuthToken: "userId",
   userQuota: "ownerId",
   usageEvent: "ownerId",
 } as const;

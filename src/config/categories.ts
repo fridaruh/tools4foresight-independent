@@ -21,7 +21,7 @@ export type CategoryDefinition = {
   name: string;
   /** Qué entra aquí. Va literal al prompt: escribirlo para el modelo. */
   description: string;
-  /** 2 ejemplos por categoría. Texto corto tipo tweet. */
+  /** 2 ejemplos por categoría. Texto corto, tipo titular de una señal. */
   examples: string[];
   /** La categoría a la que cae lo que no calza en ninguna otra. Solo una. */
   isFallback?: boolean;

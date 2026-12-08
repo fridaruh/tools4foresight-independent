@@ -8,7 +8,7 @@
  *
  *   1. `getAdminOverview` lista ORGANIZACIONES (no personas): items, publicados,
  *      miembros, billing, enfoque y uso 30d agregado por `ownerId`.
- *   2. `updateTenantQuota` por orgId cambia `xPagesPerDay` de verdad.
+ *   2. `updateTenantQuota` por orgId cambia `analyzeItemsPerDay` de verdad.
  *   3. Crear organización por email del primer org_admin: queda con membresía
  *      org_admin, billing y focus; email inexistente -> `user_not_found`; persona
  *      que ya tiene org -> `already_in_organization`.
@@ -110,30 +110,27 @@ async function main() {
   try {
     // --- Fixtures de A: items + uso + JobRun ---
     await withOwner(userA, async (tx) => {
-      await tx.likedItem.create({
+      await tx.signal.create({
         data: {
           ownerId: userA,
-          tweetId: `qa-admin:a:pub:${randomUUID()}`,
-          authorHandle: "qa_a",
-          tweetText: "Señal publicada de A",
-          tweetUrl: "https://example.test/a/1",
-          likedAt: new Date(),
+          url: `https://example.test/a/1/${randomUUID()}`,
+          domain: "example.test",
+          source: "single",
+          title: "Señal publicada de A",
           publishStatus: "published",
         },
       });
-      await tx.likedItem.create({
+      await tx.signal.create({
         data: {
           ownerId: userA,
-          tweetId: `qa-admin:a:pending:${randomUUID()}`,
-          authorHandle: "qa_a",
-          tweetText: "Señal pendiente de A",
-          tweetUrl: "https://example.test/a/2",
-          likedAt: new Date(),
+          url: `https://example.test/a/2/${randomUUID()}`,
+          domain: "example.test",
+          source: "single",
+          title: "Señal pendiente de A",
           publishStatus: "pending",
         },
       });
-      await tx.usageEvent.create({ data: { ownerId: userA, kind: "x_page", units: 1 } });
-      await tx.usageEvent.create({ data: { ownerId: userA, kind: "x_page", units: 1 } });
+      await tx.usageEvent.create({ data: { ownerId: userA, kind: "ollama_call", units: 1 } });
       await tx.usageEvent.create({ data: { ownerId: userA, kind: "ollama_call", units: 1 } });
       await tx.usageEvent.create({
         data: { ownerId: userA, kind: "openai_embed", units: 1, tokensIn: 250, tokensOut: 0 },
@@ -152,14 +149,13 @@ async function main() {
 
     // --- Fixtures de B: un item sin publicar, sin uso ---
     await withOwner(userB, (tx) =>
-      tx.likedItem.create({
+      tx.signal.create({
         data: {
           ownerId: userB,
-          tweetId: `qa-admin:b:${randomUUID()}`,
-          authorHandle: "qa_b",
-          tweetText: "Señal de B",
-          tweetUrl: "https://example.test/b/1",
-          likedAt: new Date(),
+          url: `https://example.test/b/1/${randomUUID()}`,
+          domain: "example.test",
+          source: "single",
+          title: "Señal de B",
         },
       }),
     );
@@ -176,8 +172,8 @@ async function main() {
     check("A tiene 1 item publicado", rowA?.itemsPublished === 1, `es ${rowA?.itemsPublished}`);
     check("B tiene 1 item total, 0 publicados", rowB?.itemsTotal === 1 && rowB?.itemsPublished === 0);
     check(
-      "el uso 30d de A: 2 x_page, 1 ollama_call",
-      rowA?.usage30d.xPageCalls === 2 && rowA?.usage30d.ollamaCalls === 1,
+      "el uso 30d de A: 2 ollama_call",
+      rowA?.usage30d.ollamaCalls === 2,
       JSON.stringify(rowA?.usage30d),
     );
     check(
@@ -187,7 +183,7 @@ async function main() {
     );
     check(
       "el uso 30d de B está en cero (sin UsageEvent)",
-      rowB?.usage30d.xPageCalls === 0 && rowB?.usage30d.ollamaCalls === 0,
+      rowB?.usage30d.ollamaCalls === 0 && rowB?.usage30d.openaiEmbed.calls === 0,
       JSON.stringify(rowB?.usage30d),
     );
     check(
@@ -223,16 +219,24 @@ async function main() {
 
     // --- 2. updateTenantQuota ---
     const before = await withPlatformBypass((tx) => tx.userQuota.findUnique({ where: { ownerId: userA } }));
-    check("A arranca con xPagesPerDay default (2)", before?.xPagesPerDay === 2, `es ${before?.xPagesPerDay}`);
+    check(
+      "A arranca con analyzeItemsPerDay default (150)",
+      before?.analyzeItemsPerDay === 150,
+      `es ${before?.analyzeItemsPerDay}`,
+    );
 
-    const patched = await withPlatformBypass((tx) => updateTenantQuota(tx, userA, { xPagesPerDay: 9 }));
-    check("updateTenantQuota devuelve xPagesPerDay=9", patched.xPagesPerDay === 9, `es ${patched.xPagesPerDay}`);
+    const patched = await withPlatformBypass((tx) => updateTenantQuota(tx, userA, { analyzeItemsPerDay: 9 }));
+    check(
+      "updateTenantQuota devuelve analyzeItemsPerDay=9",
+      patched.analyzeItemsPerDay === 9,
+      `es ${patched.analyzeItemsPerDay}`,
+    );
 
     const after = await withPlatformBypass((tx) => tx.userQuota.findUnique({ where: { ownerId: userA } }));
     check(
       "la cuota de A quedó en 9 en la DB",
-      after?.xPagesPerDay === 9,
-      `es ${after?.xPagesPerDay}`,
+      after?.analyzeItemsPerDay === 9,
+      `es ${after?.analyzeItemsPerDay}`,
     );
 
     // --- 3. Crear organización por email del primer org_admin ---

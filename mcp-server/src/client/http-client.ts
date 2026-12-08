@@ -361,7 +361,7 @@ export class T4FClient {
 
   listThemeSignals(
     themeId: string,
-    params: { cursor?: string; limit?: number; sort?: 'vitality' | 'likedAt' } = {},
+    params: { cursor?: string; limit?: number; sort?: 'vitality' | 'addedAt' } = {},
   ): Promise<ApiListResponse<SignalSummaryDTO>> {
     return this.get({
       path: `/themes/${encodeURIComponent(themeId)}/signals`,
@@ -464,7 +464,7 @@ export type ListSignalsParams = {
   minVitality?: number;
   orphans?: boolean;
   /** §4.3: enum cerrado del servidor; cualquier otro valor es 400. */
-  sort?: 'likedAt' | 'vitality';
+  sort?: 'addedAt' | 'vitality';
 };
 
 export type ListThemesParams = {

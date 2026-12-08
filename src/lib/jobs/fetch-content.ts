@@ -1,26 +1,37 @@
-// Job de fetch de contenido (PLAN 3.3): trae título/descripción del enlace de cada
-// like, por tenant.
+// Job de fetch de contenido: recupera el contenido de cada señal `pending` de UN
+// tenant con la librería src/lib/content (directo con UA de navegador → Wayback →
+// Jina → falla) y guarda título, descripción, imagen, fecha del artículo y el texto
+// principal (`bodyText`, ~8k caracteres).
 //
-// Patrón obligatorio (ver src/lib/jobs/types.ts y tenant-db.ts): leer el lote dentro
-// de un `withOwner` corto, hacer las llamadas de red FUERA de cualquier transacción
-// (un fetch a un dominio ajeno puede tardar hasta FETCH_TIMEOUT_MS = 8s cada uno, y
-// con 15 en paralelo eso es más de lo que el pooler de Neon tolera con una tx
-// abierta), y escribir el resultado en otro `withOwner` corto al final.
-import { fetchContentMetadata, type FetchedContent } from "@/lib/content-fetch";
+// Si la cadena completa falla, la señal se BORRA en silencio (decisión de producto;
+// la regla exacta está en `decideFetch`, src/lib/signal-content.ts). Las señales ya
+// procesadas (fetchStatus success/failed) NO se tocan: este job solo mira `pending`.
+//
+// Patrón obligatorio (CLAUDE.md #2): leer el lote en un `withOwner` corto, hacer las
+// llamadas de red FUERA de cualquier transacción (la cadena de una URL puede tardar
+// hasta 45 s), y escribir cada resultado en otro `withOwner` corto.
 import { withOwner } from "@/lib/tenant-db";
-import { budgetExceeded, type JobFn, type JobResult } from "@/lib/jobs/types";
+import { budgetExceeded, remainingMs, type JobFn, type JobResult } from "@/lib/jobs/types";
+import { defaultRetriever, fetchSignalContent, type ContentRetriever, type SignalFetchOutcome } from "@/lib/signal-content";
 
 const MAX_ITEMS_PER_RUN = 15;
 
-/** Máximo de fetches en vuelo al mismo host a la vez (PLAN 3.3): no golpear un mismo dominio. */
+/** Máximo de fetches en vuelo al mismo host a la vez: no golpear un mismo dominio. */
 const MAX_CONCURRENT_PER_HOST = 3;
 
-type PendingItem = { id: string; contentUrl: string | null };
+/** Lo que se reserva al final de la corrida para escribir y contar lo pendiente. */
+const WRITE_MARGIN_MS = 5_000;
 
-type FetchOutcome =
-  | { id: string; status: "not_applicable" }
-  | { id: string; status: "success"; data: FetchedContent }
-  | { id: string; status: "failed" };
+/**
+ * No se arranca una URL con menos de esto: alcanza al menos para el fetch directo
+ * (timeout 10 s). Con menos, mejor dejarla `pending` para la próxima corrida que
+ * empezar una cadena que solo va a llegar a "budget_exhausted".
+ */
+const MIN_START_MS = 10_000;
+
+type PendingItem = { id: string; url: string };
+
+type ItemOutcome = { id: string; outcome: SignalFetchOutcome | { decision: "not_started" } };
 
 function hostOf(url: string): string {
   try {
@@ -30,22 +41,12 @@ function hostOf(url: string): string {
   }
 }
 
-async function fetchOne(item: PendingItem): Promise<FetchOutcome> {
-  if (!item.contentUrl) return { id: item.id, status: "not_applicable" };
-  try {
-    const data = await fetchContentMetadata(item.contentUrl);
-    return { id: item.id, status: "success", data };
-  } catch {
-    return { id: item.id, status: "failed" };
-  }
-}
-
 /**
- * Corre `fetchOne` sobre todos los items a la vez, pero nunca deja más de
- * `MAX_CONCURRENT_PER_HOST` peticiones en vuelo hacia el mismo host. Dominios
- * distintos no se bloquean entre sí.
+ * Corre `run` sobre todos los items a la vez, pero nunca deja más de
+ * `MAX_CONCURRENT_PER_HOST` en vuelo hacia el mismo host. Dominios distintos no se
+ * bloquean entre sí.
  */
-async function fetchAllWithHostLimit(items: PendingItem[]): Promise<FetchOutcome[]> {
+async function withHostLimit<T>(items: PendingItem[], run: (item: PendingItem) => Promise<T>): Promise<T[]> {
   const active = new Map<string, number>();
   const waiting = new Map<string, Array<() => void>>();
 
@@ -74,11 +75,10 @@ async function fetchAllWithHostLimit(items: PendingItem[]): Promise<FetchOutcome
 
   return Promise.all(
     items.map(async (item) => {
-      if (!item.contentUrl) return fetchOne(item);
-      const host = hostOf(item.contentUrl);
+      const host = hostOf(item.url);
       await acquire(host);
       try {
-        return await fetchOne(item);
+        return await run(item);
       } finally {
         release(host);
       }
@@ -86,82 +86,58 @@ async function fetchAllWithHostLimit(items: PendingItem[]): Promise<FetchOutcome
   );
 }
 
-export const runFetch: JobFn = async (ctx) => {
-  const pending = await withOwner(ctx.ownerId, (tx) =>
-    tx.likedItem.findMany({
-      where: { ownerId: ctx.ownerId, fetchStatus: "pending" },
-      select: { id: true, contentUrl: true },
-      take: MAX_ITEMS_PER_RUN,
-    }),
-  );
-
-  if (pending.length === 0) {
-    return { ok: true, processed: 0, remaining: 0, stoppedOnBudget: false };
-  }
-
-  if (budgetExceeded(ctx)) {
-    return { ok: true, processed: 0, remaining: pending.length, stoppedOnBudget: true };
-  }
-
-  const outcomes = await fetchAllWithHostLimit(pending);
-
-  await withOwner(ctx.ownerId, (tx) =>
-    Promise.all(
-      outcomes.map((outcome) => {
-        if (outcome.status === "not_applicable") {
-          return tx.likedItem.updateMany({
-            where: { id: outcome.id, ownerId: ctx.ownerId },
-            data: { fetchStatus: "not_applicable", fetchedAt: new Date() },
-          });
-        }
-        if (outcome.status === "success") {
-          return tx.likedItem.updateMany({
-            where: { id: outcome.id, ownerId: ctx.ownerId },
-            data: {
-              contentTitle: outcome.data.title,
-              contentDescription: outcome.data.description,
-              contentImageUrl: outcome.data.imageUrl,
-              contentPublishedAt: outcome.data.publishedAt,
-              fetchedAt: new Date(),
-              fetchStatus: "success",
-            },
-          });
-        }
-        return tx.likedItem.updateMany({
-          where: { id: outcome.id, ownerId: ctx.ownerId },
-          data: { fetchedAt: new Date(), fetchStatus: "failed" },
-        });
+/** Fábrica con el recuperador inyectable: el QA (scripts/qa-content-pipeline.ts) corre sin red. */
+export function makeRunFetch(retriever: ContentRetriever = defaultRetriever): JobFn {
+  return async (ctx) => {
+    const pending = await withOwner(ctx.ownerId, (tx) =>
+      tx.signal.findMany({
+        where: { ownerId: ctx.ownerId, fetchStatus: "pending" },
+        orderBy: [{ addedAt: "desc" }, { id: "asc" }],
+        select: { id: true, url: true },
+        take: MAX_ITEMS_PER_RUN,
       }),
-    ),
-  );
+    );
 
-  const remaining = await withOwner(ctx.ownerId, (tx) =>
-    tx.likedItem.count({ where: { ownerId: ctx.ownerId, fetchStatus: "pending" } }),
-  );
+    if (pending.length === 0) {
+      return { ok: true, processed: 0, remaining: 0, stoppedOnBudget: false };
+    }
 
-  const success = outcomes.filter((o) => o.status === "success").length;
-  const notApplicable = outcomes.filter((o) => o.status === "not_applicable").length;
-  const failed = outcomes.length - success - notApplicable;
+    if (budgetExceeded(ctx, WRITE_MARGIN_MS + MIN_START_MS)) {
+      return { ok: true, processed: 0, remaining: pending.length, stoppedOnBudget: true };
+    }
 
-  const result: JobResult = {
-    ok: true,
-    processed: outcomes.length,
-    remaining,
-    stoppedOnBudget: false,
-    details: { success, failed, notApplicable },
+    const outcomes: ItemOutcome[] = await withHostLimit(pending, async (item) => {
+      // El presupuesto se mide cuando la URL consigue cupo, no al arrancar la corrida:
+      // las que esperaron a su host reciben lo que queda.
+      const budgetMs = remainingMs(ctx) - WRITE_MARGIN_MS;
+      if (budgetMs < MIN_START_MS) return { id: item.id, outcome: { decision: "not_started" as const } };
+      const outcome = await fetchSignalContent(ctx.ownerId, item, { retriever, budgetMs, jobRunId: ctx.runId });
+      return { id: item.id, outcome };
+    });
+
+    const count = (d: string) => outcomes.filter((o) => o.outcome.decision === d).length;
+    const notStarted = count("not_started");
+    const retried = count("retry");
+
+    const remaining = await withOwner(ctx.ownerId, (tx) =>
+      tx.signal.count({ where: { ownerId: ctx.ownerId, fetchStatus: "pending" } }),
+    );
+
+    const result: JobResult = {
+      ok: true,
+      processed: outcomes.length - notStarted,
+      remaining,
+      stoppedOnBudget: notStarted > 0 || retried > 0,
+      details: {
+        success: count("success"),
+        deleted: count("delete"),
+        failed: count("failed"),
+        retryLater: retried,
+        notStarted,
+      },
+    };
+    return result;
   };
-  return result;
-};
-
-/**
- * @deprecated Reemplazado por `runFetch` (JobFn por tenant, PLAN 3.3). Este wrapper
- * solo existe para que las rutas que todavía no migraron sigan compilando mientras
- * se actualizan; llamarlo es un error de programación, no un fallback válido — no
- * hay forma segura de "traer contenido pendiente de todos los tenants a la vez" sin
- * romper el aislamiento por owner_id.
- */
-export async function fetchPendingContent(): Promise<never> {
-  throw new Error(
-    "fetchPendingContent() esta deprecado: usa runFetch(ctx) por tenant (ver src/lib/jobs/types.ts).",
-  );
 }
+
+export const runFetch: JobFn = makeRunFetch();

@@ -44,8 +44,6 @@ const ACTIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const USAGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type TenantUsageBreakdown = {
-  /** UsageEvent kind=x_page: páginas de X leídas en los últimos 30 días. */
-  xPageCalls: number;
   /** UsageEvent kind=ollama_call: llamadas a Ollama (categorizar/PESTEL/analizar). */
   ollamaCalls: number;
   /** UsageEvent kind=openai_embed: embeddings del grafo. */
@@ -73,16 +71,11 @@ export type AdminTenantRow = {
   billing: OrgBilling;
   createdAt: Date;
   members: AdminOrgMember[];
-  xConnected: boolean;
-  xUsername: string | null;
   itemsTotal: number;
   itemsPublished: number;
   lastJobRun: TenantLastJobRun;
   pipelineEnabled: boolean;
   quota: {
-    xPagesPerDay: number;
-    xBackfillPages: number;
-    xBackfillMonths: number;
     analyzeItemsPerDay: number;
   } | null;
   usage30d: TenantUsageBreakdown;
@@ -92,8 +85,8 @@ export type AdminTotals = {
   tenants: number;
   /** Organizaciones con al menos un JobRun status=ok en los últimos 7 días. */
   active7d: number;
-  /** Suma de UsageEvent kind=x_page, units, de hoy (00:00 UTC en adelante). */
-  xPagesToday: number;
+  /** Llamadas a Ollama (UsageEvent kind=ollama_call) de hoy, 00:00 UTC en adelante. */
+  ollamaCallsToday: number;
   /** Suma de tokens (in+out) de UsageEvent kind=openai_embed, últimos 30 días. */
   openaiTokens30d: number;
 };
@@ -105,7 +98,6 @@ export type AdminOverview = {
 
 function emptyUsage(): TenantUsageBreakdown {
   return {
-    xPageCalls: 0,
     ollamaCalls: 0,
     openaiEmbed: { calls: 0, tokensIn: 0, tokensOut: 0 },
   };
@@ -138,7 +130,7 @@ export async function getAdminOverview(tx: TenantTx): Promise<AdminOverview> {
     lastJobRuns,
     activeOwners,
     usage30d,
-    xPagesTodayAgg,
+    ollamaTodayAgg,
   ] = await Promise.all([
     tx.organization.findMany({
       orderBy: { createdAt: "asc" },
@@ -155,20 +147,16 @@ export async function getAdminOverview(tx: TenantTx): Promise<AdminOverview> {
             user: { select: { id: true, name: true, email: true } },
           },
         },
-        xAuthToken: { select: { xUsername: true } },
         quota: {
           select: {
-            xPagesPerDay: true,
-            xBackfillPages: true,
-            xBackfillMonths: true,
             analyzeItemsPerDay: true,
             pipelineEnabled: true,
           },
         },
       },
     }),
-    tx.likedItem.groupBy({ by: ["ownerId"], _count: { _all: true } }),
-    tx.likedItem.groupBy({
+    tx.signal.groupBy({ by: ["ownerId"], _count: { _all: true } }),
+    tx.signal.groupBy({
       by: ["ownerId"],
       where: { publishStatus: "published" },
       _count: { _all: true },
@@ -191,9 +179,8 @@ export async function getAdminOverview(tx: TenantTx): Promise<AdminOverview> {
       _count: { _all: true },
       _sum: { tokensIn: true, tokensOut: true },
     }),
-    tx.usageEvent.aggregate({
-      where: { kind: "x_page", createdAt: { gte: todayStart } },
-      _sum: { units: true },
+    tx.usageEvent.count({
+      where: { kind: "ollama_call", createdAt: { gte: todayStart } },
     }),
   ]);
 
@@ -212,8 +199,8 @@ export async function getAdminOverview(tx: TenantTx): Promise<AdminOverview> {
     const tokensIn = row._sum.tokensIn ?? 0;
     const tokensOut = row._sum.tokensOut ?? 0;
 
-    if (row.kind === "x_page") usage.xPageCalls += count;
-    else if (row.kind === "ollama_call") usage.ollamaCalls += count;
+    // Las filas históricas `x_page` (ingesta de X, ya retirada) no se cuentan.
+    if (row.kind === "ollama_call") usage.ollamaCalls += count;
     else if (row.kind === "openai_embed") {
       usage.openaiEmbed.calls += count;
       usage.openaiEmbed.tokensIn += tokensIn;
@@ -235,17 +222,12 @@ export async function getAdminOverview(tx: TenantTx): Promise<AdminOverview> {
       email: m.user.email,
       role: normalizeOrgRole(m.role),
     })),
-    xConnected: o.xAuthToken !== null,
-    xUsername: o.xAuthToken?.xUsername ?? null,
     itemsTotal: itemsByOwner.get(o.id) ?? 0,
     itemsPublished: publishedByOwner.get(o.id) ?? 0,
     lastJobRun: lastJobRunByOwner.get(o.id) ?? null,
     pipelineEnabled: o.quota?.pipelineEnabled ?? false,
     quota: o.quota
       ? {
-          xPagesPerDay: o.quota.xPagesPerDay,
-          xBackfillPages: o.quota.xBackfillPages,
-          xBackfillMonths: o.quota.xBackfillMonths,
           analyzeItemsPerDay: o.quota.analyzeItemsPerDay,
         }
       : null,
@@ -255,7 +237,7 @@ export async function getAdminOverview(tx: TenantTx): Promise<AdminOverview> {
   const totals: AdminTotals = {
     tenants: orgs.length,
     active7d: activeOwnerIds.size,
-    xPagesToday: xPagesTodayAgg._sum.units ?? 0,
+    ollamaCallsToday: ollamaTodayAgg,
     openaiTokens30d,
   };
 
@@ -456,9 +438,6 @@ export async function removeMember(orgId: string, userId: string): Promise<void>
 // --- Cuota ------------------------------------------------------------------
 
 export type TenantQuotaPatch = Partial<{
-  xPagesPerDay: number;
-  xBackfillPages: number;
-  xBackfillMonths: number;
   analyzeItemsPerDay: number;
   pipelineEnabled: boolean;
 }>;
@@ -472,24 +451,6 @@ export function parseTenantQuotaPatch(body: unknown): TenantQuotaPatch {
   const b = (body ?? {}) as Record<string, unknown>;
   const patch: TenantQuotaPatch = {};
 
-  if (b.xPagesPerDay !== undefined) {
-    if (!isFiniteNonNegativeInt(b.xPagesPerDay)) {
-      throw new AdminServiceError("xPagesPerDay debe ser un entero ≥ 0", 400);
-    }
-    patch.xPagesPerDay = b.xPagesPerDay;
-  }
-  if (b.xBackfillPages !== undefined) {
-    if (!isFiniteNonNegativeInt(b.xBackfillPages)) {
-      throw new AdminServiceError("xBackfillPages debe ser un entero ≥ 0", 400);
-    }
-    patch.xBackfillPages = b.xBackfillPages;
-  }
-  if (b.xBackfillMonths !== undefined) {
-    if (!isFiniteNonNegativeInt(b.xBackfillMonths)) {
-      throw new AdminServiceError("xBackfillMonths debe ser un entero ≥ 0", 400);
-    }
-    patch.xBackfillMonths = b.xBackfillMonths;
-  }
   if (b.analyzeItemsPerDay !== undefined) {
     if (!isFiniteNonNegativeInt(b.analyzeItemsPerDay)) {
       throw new AdminServiceError("analyzeItemsPerDay debe ser un entero ≥ 0", 400);
@@ -529,9 +490,6 @@ export async function updateTenantQuota(
   if (!quota) throw new AdminServiceError("No hay cuota para esta organización", 404);
 
   return {
-    xPagesPerDay: quota.xPagesPerDay,
-    xBackfillPages: quota.xBackfillPages,
-    xBackfillMonths: quota.xBackfillMonths,
     analyzeItemsPerDay: quota.analyzeItemsPerDay,
     pipelineEnabled: quota.pipelineEnabled,
   };

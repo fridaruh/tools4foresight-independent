@@ -4,13 +4,15 @@ Cada término es una puerta al método. Léelo para no equivocarte al hablar del
 
 ## Señal
 
-> Una pieza de contenido curada: un tweet, un artículo o un enlace que indica un indicio de futuro.
+> Una pieza de contenido curada: un enlace (artículo, informe, página) que alguien de la organización guardó como indicio de futuro.
 
-Una **señal** es el acto de guardar como "me gusta" en X una publicación que importa.
+Una **señal** es un enlace que alguien de la organización agregó al banco porque indica algo sobre el futuro.
 Es la unidad más pequeña del mapa: contenido sobre el que alguien ha puesto atención.
+Entra de tres formas (`source`): un enlace suelto (`single`), una lista pegada (`list`) o una carga CSV (`csv`).
 Cada señal lleva:
-- **Texto**: el tuit original, el título del artículo, la URL del link.
-- **Fecha**: `tweetCreatedAt` (exacta, del snowflake), `likedAt` (estimada), `detectedAt` (exacta, del polling).
+- **Identidad**: la URL canónica (`url`, única dentro del banco) y su dominio (`domain`).
+- **Texto**: el título y la descripción del artículo, y la nota libre de quien la agregó (`notes`).
+- **Fecha**: `addedAt` (exacta: cuándo entró al banco) y `articlePublishedAt` (la del artículo, si el sitio la publica). Ver el término `addedAt`.
 - **Análisis**: TL;DR, por qué importa, impacto en la IA y la interacción humana.
 - **Clasificación**: categoría, dimensiones PESTEL.
 - **Membresía**: pertenencia a un **tema** (si se detectó) o condición de huérfana.
@@ -26,7 +28,7 @@ Señal = cualquier item guardado en tu banco. `publishStatus = 'published'` marc
 **Constantes reales:**
 - **Máximo PESTEL por señal**: `2` (Regla del prompt de análisis: cada señal lleva máximo 2 dimensiones.)
 
-**Relacionado:** [Tema (cluster semántico)](#tema-cluster-semantico), [Vitalidad](#vitalidad), [likedAt (fecha estimada del like)](#likedat-fecha-estimada-del-like), [Señal huérfana](#senal-huerfana), [PESTEL](#pestel)
+**Relacionado:** [Tema (cluster semántico)](#tema-cluster-semantico), [Vitalidad](#vitalidad), [addedAt (fecha en que la señal entró al banco)](#addedat-fecha-en-que-la-senal-entro-al-banco), [Señal huérfana](#senal-huerfana), [PESTEL](#pestel)
 
 ## Tema (cluster semántico)
 
@@ -140,7 +142,7 @@ Muestra que un tema que estaba dormido vuelve a ser relevante.
 La **vitalidad** es lo que diferencia una señal viva de una dormida (o muerta, si está bajo 1.0).
 
 **Para una señal**:
-- Valor intrínseco: `0.5^(días desde el like / 30)`. Con HALF_LIFE = 30, pierde mitad de vitalidad cada 30 días.
+- Valor intrínseco: `0.5^(días desde addedAt / 30)`. Con HALF_LIFE = 30, pierde mitad de vitalidad cada 30 días.
 - Valor por vecinas: la vitalidad intrínseca de sus vecinas cercanas (coseno > 0.55) la empuja hacia arriba, ponderado por el score.
 - Valor final: `max(intrínseco, max_de_vecinas * score)`.
 
@@ -304,8 +306,8 @@ Es **la herramienta principal para responder "¿en qué etapa estamos?"**.
 La **velocidad** de un tema es su tasa de cambio: señales que entra en los últimos 30 días dividido por las de los 30 días anteriores.
 
 **Fórmula**:
-- `velocity30d` = número de miembros con `likedAt` en últimos 30 días.
-- `velocityPrev30d` = número de miembros con `likedAt` entre hace 60 y hace 30 días.
+- `velocity30d` = número de miembros con `addedAt` en últimos 30 días.
+- `velocityPrev30d` = número de miembros con `addedAt` entre hace 60 y hace 30 días.
 - `velocityDelta` = velocity30d - velocityPrev30d (derivado; que no reste el agente).
 
 **Interpretación**:
@@ -547,15 +549,15 @@ Una **categoría** es una etiqueta temática que clasifica el contenido de una s
 
 ## Embedding / Similitud semántica
 
-> Vector denso (768 dims) que captura el significado de una señal. Usamos coseno para hallar vecinos semánticos.
+> Vector denso (1536 dims) que captura el significado de una señal. Usamos coseno para hallar vecinos semánticos.
 
 Un **embedding** es una representación numérica del significado de un texto.
 
-**Generación** (local):
-- Texto de entrada: `contentTitle || tldr || tweetText` (en ese orden de prioridad).
-- Modelo: Ollama local, `embeddinggemma` (768 dimensiones).
+**Generación**:
+- Texto de entrada: título del artículo + TL;DR + por qué importa (si no hay ninguno, la URL).
+- Modelo: OpenAI `text-embedding-3-small` (1536 dimensiones).
 - Se calcula un hash del modelo + texto. Si el texto o el modelo cambia, se recalcula.
-- Se guarda en la DB como tipo `vector(768)` (pgvector).
+- Se guarda en la DB como tipo `vector(1536)` (pgvector).
 
 **Similitud semántica**:
 - Medida: **similitud coseno** entre dos vectores. Rango: [0, 1], donde 1 = idénticos, 0 = ortogonales.
@@ -578,44 +580,32 @@ Un **embedding** es una representación numérica del significado de un texto.
 - Orden de "vecinos más cercanos" en el panel lateral (sin porcentaje mostrado).
 
 **Constantes reales:**
-- **Dimensionalidad**: `768` (embeddinggemma (Ollama local))
+- **Dimensionalidad**: `1536` (OpenAI text-embedding-3-small)
 - **Umbral de arista**: `≥ 0.55 (coseno)` (SEMANTIC_LINK_THRESHOLD, umbral de arista del grafo semántico)
 - **Top-K por señal**: `8` (SEMANTIC_LINK_TOP_K, tope de vecinos por señal al construir el grafo)
 
 **Relacionado:** [Tema (cluster semántico)](#tema-cluster-semantico), grafo, [Densidad](#densidad), [Novedad](#novedad), [Tema puente (bridge theme)](#tema-puente-bridge-theme)
 
-## likedAt (fecha estimada del like)
+## addedAt (fecha en que la señal entró al banco)
 
-> La fecha en que se hizo el like. **Siempre es una estimación**, no un dato exacto. Se muestra con `~` (virgulilla).
+> La fecha EXACTA en que alguien de la organización agregó la señal al banco (o la que traía el CSV). No es una estimación.
 
-La **`likedAt`** es la fecha estimada en que guardaste una publicación de X con un like.
+La **`addedAt`** es el momento exacto en que la señal entró al banco de la organización.
+Si llegó por un CSV que traía su propia fecha, es esa fecha.
 
-**¿Por qué estimada?**
-La X API no expone cuándo se hace un like. El historial se importó con una herramienta externa,
-que solo sabe cuándo detectó el like en un polling, no cuándo ocurrió realmente.
-
-**Tres fechas distintas en cada señal** (`liked_items`):
-1. **`tweetCreatedAt`**: exacta (del snowflake del tweet). Cuándo se publicó el contenido.
-2. **`detectedAt`**: exacta (del polling). Cuándo la herramienta lo detectó.
-3. **`likedAt`**: estimada. Acotada entre dos corridas de polling consecutivas.
-
-Lo que la app muestra en esa columna es `detectedAt`. El valor de `likedAt` se estima como la fecha intermedia entre dos pollings, salvo que lo hayas fijado tú a mano.
-
-**En la API y la UI**:
-- `likedAt` siempre se **muestra con una virgulilla**: `~ 25 ago 2026`, **nunca sin ella**.
-- El DTO declara `likedAtEstimated: true` (literal siempre verdadero).
-- El DTO también trae `likedAtSource`: `"tweet_date"` (si se usó el snowflake) o `"ordered"` (si se estimó por orden de polling).
+**Tres fechas distintas en cada señal**:
+1. **`addedAt`**: exacta. Cuándo entró al banco. Es sobre la que se ordena, se filtra (`from`/`to`) y se calcula la vitalidad.
+2. **`articlePublishedAt`**: la fecha del artículo según su metadata. Puede faltar (`null`) si el sitio no la publica.
+3. **`publishedAt`**: cuándo la curadora PUBLICÓ la señal en el banco (`publishStatus`). No tiene nada que ver con el artículo.
 
 **Implicación para agentes**:
-- Nunca digas "fue likado exactamente el 25 de agosto". Di "fue likado aprox. el 25 de agosto" o "alrededor del 25".
-- Si necesitas precisión, usa `tweetCreatedAt` (exacto) o `detectedAt` (exacto del polling).
-- En narrativas, la imprecisión es una característica, no un error: "las señales de agosto (~)" es correcto.
+- Las tres son datos exactos: preséntalas sin virgulilla (`25 ago 2026`).
+- No confundas "cuándo se guardó" (`addedAt`) con "cuándo se publicó el artículo" (`articlePublishedAt`): un artículo de 2019 guardado ayer es una señal reciente sobre contenido viejo.
 
 **Constantes reales:**
-- **Representación visual**: `~ fecha` (Regla de formato del método)
-- **likedAtEstimated**: `true (siempre)` (campo literal del DTO de señal)
+- **Precisión**: `exacta (timestamptz)` (columna signals.added_at)
 
-**Relacionado:** [Señal](#senal), tweetCreatedAt, detectedAt
+**Relacionado:** [Señal](#senal), [Vitalidad](#vitalidad), [Decaimiento de vitalidad](#decaimiento-de-vitalidad)
 
 ## Decaimiento de vitalidad
 
@@ -623,7 +613,7 @@ Lo que la app muestra en esa columna es `detectedAt`. El valor de `likedAt` se e
 
 El **decaimiento** es el mecanismo que hace que las señales antiguas pierdan relevancia.
 
-**Fórmula**: vitalidad intrínseca = `0.5^(días desde el like / HALF_LIFE)`
+**Fórmula**: vitalidad intrínseca = `0.5^(días desde addedAt / HALF_LIFE)`
 - Con HALF_LIFE = 30 días, una señal pierde el 50% de su vitalidad cada mes.
 - Tras 30 días: 0.5.
 - Tras 60 días: 0.25.
@@ -699,4 +689,4 @@ Plus:
 **Relacionado:** [Tema (cluster semántico)](#tema-cluster-semantico), [Velocidad](#velocidad), [Densidad](#densidad), [Conectividad](#conectividad), [Novedad](#novedad)
 
 ---
-*Generado desde `src/domain/glossary.ts` en `2026-08-26T17:44:54.760Z`*
+*Generado desde `src/domain/glossary.ts` en `2026-12-08T00:26:32.640Z`*

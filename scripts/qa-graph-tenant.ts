@@ -118,17 +118,17 @@ async function seedPublishedItems(ownerId: string, label: string): Promise<strin
   for (let i = 0; i < 6; i += 1) {
     const group = (i < 3 ? 0 : 1) as 0 | 1;
     const id = await withOwner(ownerId, async (tx) => {
-      const item = await tx.likedItem.create({
+      const item = await tx.signal.create({
         data: {
           ownerId,
-          tweetId: `qa-graph:${label}:${i}:${randomUUID()}`,
-          authorHandle: `qa_${label}`,
-          tweetText: `señal ${i} del grupo ${group} de ${label}`,
-          tweetUrl: `https://example.test/${label}/${i}`,
-          contentTitle: `Señal ${i} (${label})`,
+          url: `https://example.test/qa-graph/${label}/${i}/${randomUUID()}`,
+          domain: "example.test",
+          source: "single",
+          notes: `señal ${i} del grupo ${group} de ${label}`,
+          title: `Señal ${i} (${label})`,
           tldr: `TL;DR sintético de la señal ${i} del grupo ${group}.`,
           whyMatters: `Importa porque es la señal ${i} del grupo ${group}.`,
-          likedAt: now,
+          addedAt: now,
           publishStatus: "published",
           publishedAt: now,
         },
@@ -137,7 +137,7 @@ async function seedPublishedItems(ownerId: string, label: string): Promise<strin
 
       const literal = `[${synthVector(group, i % 3).join(",")}]`;
       await tx.$executeRaw`
-        UPDATE liked_items
+        UPDATE signals
         SET embedding = ${literal}::vector,
             embedding_hash = ${`qa-hash-${label}-${i}`},
             embedded_at = now()

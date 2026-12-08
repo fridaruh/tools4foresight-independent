@@ -77,7 +77,7 @@ async function handler(
     // embedding), así que sin esto un `member` vería pendientes como nodos.
     // Las aristas se acotan después a pares de nodos ya devueltos, así que
     // heredan el filtro sin repetirlo.
-    const nodeWhere: Prisma.LikedItemWhereInput = withSignalVisibility(
+    const nodeWhere: Prisma.SignalWhereInput = withSignalVisibility(
       { orgRole },
       {
         ownerId,
@@ -88,8 +88,8 @@ async function handler(
     );
 
     const [totalNodes, nodeRows] = await Promise.all([
-      tx.likedItem.count({ where: nodeWhere }),
-      tx.likedItem.findMany({
+      tx.signal.count({ where: nodeWhere }),
+      tx.signal.findMany({
         where: nodeWhere,
         select: GRAPH_NODE_SELECT,
         // El corte es por vitalidad: si hay que quedarse con 500 de 3000, que

@@ -2,7 +2,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { FiltersBar } from "@/components/FiltersBar";
-import { filtersToSearchParams, type LikedItemsFilters } from "@/lib/liked-items-query";
+import { filtersToSearchParams, type SignalsFilters } from "@/lib/signals-query";
 
 /**
  * /enrich pagina y filtra en el servidor (a diferencia del catalogo, que trae
@@ -14,13 +14,13 @@ export function EnrichFiltersBar({
   filters,
   resultCount,
 }: {
-  filters: LikedItemsFilters;
+  filters: SignalsFilters;
   resultCount: number;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  function onChange(next: LikedItemsFilters) {
+  function onChange(next: SignalsFilters) {
     const params = new URLSearchParams(searchParams.toString());
     params.delete("page");
     ["range", "categories", "pestel", "q"].forEach((key) => params.delete(key));
