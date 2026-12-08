@@ -4,6 +4,10 @@ import { buildWhere, filtersFromSearchParams } from "@/lib/signals-query";
 import { toBoardItem } from "@/lib/board-item";
 import { InvalidLinkError, normalizeLinkUrl, signalInput } from "@/lib/signal-input";
 import { requireUserApi, requireOrgAdminApi } from "@/lib/require-user";
+import { scheduleProcessing } from "@/lib/process-queue";
+
+// Tope del procesamiento en segundo plano (`after()`): ver process-queue.ts.
+export const maxDuration = 300;
 
 const DEFAULT_LIMIT = 60;
 
@@ -55,13 +59,16 @@ export async function GET(request: NextRequest) {
 }
 
 /**
- * Agregar un enlace suelto (`source: "single"`). Solo crea la fila y devuelve; el
- * fetch de contenido y el analisis los corre despues `POST /api/signals/[id]/process`,
- * porque juntos tardan mas de lo que un formulario debe quedarse esperando.
+ * Agregar un enlace suelto (`source: "single"`). Crea la fila y responde; el fetch
+ * de contenido, el analisis y la decision se corren despues de responder
+ * (`scheduleProcessing`, `after()`), porque juntos tardan mas de lo que un formulario
+ * debe quedarse esperando. `POST /api/signals/[id]/process` sigue existiendo para
+ * reprocesar a mano (idempotente).
  *
  * `notes` es opcional: la nota libre de quien lo agrega.
  */
 export async function POST(request: NextRequest) {
+  const startedAt = Date.now();
   const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
@@ -110,5 +117,6 @@ export async function POST(request: NextRequest) {
       { status: 409 },
     );
   }
+  scheduleProcessing(user.orgId, [result.item.id], { startedAt });
   return NextResponse.json({ item: toBoardItem(result.item) }, { status: 201 });
 }

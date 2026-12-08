@@ -152,23 +152,27 @@ export const fetchContent: JobFn = async (ctx: JobContext): Promise<JobResult> =
 
 **El dispatcher** (`src/lib/jobs/dispatcher.ts`) enumera tenants y lanza `/api/jobs/<job>/run?owner=…` — el job nunca elige para sí mismo sobre qué tenant trabajar.
 
-## 4. Nunca ANTHROPIC_API_KEY global
+## 4. Keys de proveedor: globales de plataforma, nunca por usuario
 
-Cada usuario trae su propia clave (cifrada en `user_secrets`). Nunca almacenar una key global en `.env`.
+Ollama, Anthropic, TypeSafe, OpenAI y Jina se usan con **keys globales de la plataforma**, en las variables de entorno de Vercel (`OLLAMA_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `JINA_API_KEY`, ...). Nunca una key por usuario (sin BYOK, nada en `user_secrets`): el costo va incluido en la suscripción y se **mide** en `usage_events`, por organización.
 
-**Patrón:**
+Por eso toda llamada a un proveedor se registra con `recordProviderCall` / `recordProviderCalls` (`src/lib/telemetry.ts`): una fila por intento facturado (también los fallidos), con proveedor, modelo, operación, tokens (incluidos los de caché) y latencia. El costo en USD no se guarda: `costUsd()` (`src/lib/pricing.ts`) lo calcula al leer, así que un modelo nuevo necesita su tarifa en `PRICES`. El registro abre su propia transacción corta, nunca lanza, y **nunca se hace dentro de una transacción** (ver regla 2).
 
 ```typescript
-// ✓ Correcto
-const apiKey = await getAnthropicApiKey(userId);
-const client = new Anthropic({ apiKey });
-const msg = await client.messages.create({ /* ... */ });
+// ✓ Correcto: key global, llamada fuera de transacción, una fila por intento
+const apiKey = process.env.ANTHROPIC_API_KEY; // env de Vercel, no por usuario
+const response = await client.beta.messages.create({ /* ... */ });
+await recordProviderCalls(claudeUsageCalls(response, model, base, latencyMs, "ok"));
 
-// ✗ Incorrecto
-const globalClient = new Anthropic(); // Usa process.env.ANTHROPIC_API_KEY global
+// ✗ Incorrecto: key leída de la base por usuario, o registro dentro del withOwner
+const apiKey = await getUserSecret(userId, "anthropic");
+await withOwner(ownerId, async (tx) => {
+  const response = await client.messages.create({ /* ... */ }); // LLM dentro de la tx
+  await recordProviderCall({ /* ... */ }); // y el registro, anidado
+});
 ```
 
-Ver `src/lib/foresight.ts` para la implementación.
+Ver `src/lib/claude.ts` y `src/lib/ollama.ts` para las implementaciones.
 
 ## 5. Correr `npm run qa` antes de commitear cambios en jobs o schema
 

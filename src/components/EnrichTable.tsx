@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CATEGORY_NAMES } from "@/config/categories";
 import { signalTitle, type BoardItem } from "@/lib/board-item";
 import { addedAtTooltip, formatDate, formatLongDate, truncate } from "@/lib/format";
@@ -20,6 +20,12 @@ export type EnrichRow = {
   whyMatters: string | null;
   impact: string | null;
   publishStatus: PublishStatus;
+  /** Quién tomó la última decisión de curaduría: la IA (Jev), una persona, o nadie aún. */
+  curationSource: "jev" | "manual" | null;
+  /** ISO. Cuándo se descartó (null si no está descartada o es un descarte viejo). */
+  discardedAt: string | null;
+  /** Confianza del veredicto de Jev (0-1), si la IA la evaluó. */
+  curationConfidence: number | null;
   customFields: Record<string, string>;
   /** El item completo, para poder abrir el popup desde esta pantalla. */
   item: BoardItem;
@@ -29,6 +35,62 @@ const PUBLISH_LABEL: Record<PublishStatus, string> = {
   pending: "Pendiente",
   published: "Publicada",
 };
+
+/**
+ * Etiqueta de estado de la fila, con quién decidió. En descartados se lee "Descartada
+ * por IA · 62 %" o "Descartada a mano"; en la cola activa, "Publicada por IA" cuando
+ * fue Jev quien la publicó.
+ */
+function statusLabel(row: EnrichRow, discardedView: boolean): string {
+  if (discardedView) {
+    if (row.curationSource === "jev") {
+      const conf = row.curationConfidence !== null ? ` · ${Math.round(row.curationConfidence * 100)} %` : "";
+      return `Descartada por IA${conf}`;
+    }
+    if (row.curationSource === "manual") return "Descartada a mano";
+    return "Descartada";
+  }
+  if (row.publishStatus === "published" && row.curationSource === "jev") return "Publicada por IA";
+  return PUBLISH_LABEL[row.publishStatus];
+}
+
+/** Cada cuánto y hasta cuándo se consulta una fila recién agregada mientras la cola la procesa. */
+const POLL_INTERVAL_MS = 5_000;
+const POLL_MAX_MS = 6 * 60_000;
+
+/** Lo que devuelve `GET /api/signals/[id]` (el registro de Prisma serializado). */
+type SignalJson = BoardItem & {
+  pestel: string[];
+  tags: string[];
+  publishStatus: string;
+  enrichDiscarded: boolean;
+  curationSource: string | null;
+  discardedAt: string | null;
+  curationDetail: { confidence?: number } | null;
+};
+
+function boardItemFromJson(json: SignalJson): BoardItem {
+  return {
+    id: json.id,
+    source: json.source,
+    url: json.url,
+    domain: json.domain,
+    title: json.title,
+    description: json.description,
+    imageUrl: json.imageUrl,
+    articlePublishedAt: json.articlePublishedAt,
+    addedAt: json.addedAt,
+    notes: json.notes,
+    fetchedAt: json.fetchedAt,
+    fetchStatus: json.fetchStatus,
+    category: json.category,
+    categorySource: json.categorySource,
+    categoryReasoning: json.categoryReasoning,
+    tldr: json.tldr,
+    impact: json.impact,
+    whyMatters: json.whyMatters,
+  };
+}
 
 /** Lo que guarda el boton "Guardar" de la fila. La prosa se guarda por celda. */
 type Draft = {
@@ -193,6 +255,9 @@ function blankRow(item: BoardItem): EnrichRow {
     whyMatters: null,
     impact: null,
     publishStatus: "pending",
+    curationSource: null,
+    discardedAt: null,
+    curationConfidence: null,
     customFields: {},
     item,
   };
@@ -340,10 +405,13 @@ export function EnrichTable({
       return;
     }
 
-    setSaved((prev) => ({ ...prev, [id]: { ...prev[id], publishStatus: next } }));
-    // En la vista de descartados no se filtra por estado editorial (ver EnrichPage),
-    // asi que ahi el cambio no debe hacer desaparecer la fila.
-    if (!discardedView && next !== initialPublishFilter) {
+    setSaved((prev) => ({
+      ...prev,
+      [id]: { ...prev[id], publishStatus: next, curationSource: "manual" },
+    }));
+    // En la vista de descartados, publicar la saca de descartados (el servidor limpia
+    // la marca): la fila se va. Revertir ahí no la mueve de vista.
+    if (discardedView ? next === "published" : next !== initialPublishFilter) {
       setOrder((prev) => prev.filter((rowId) => rowId !== id));
     }
   }
@@ -366,75 +434,135 @@ export function EnrichTable({
   }
 
   /**
-   * Corre la cadena completa (contenido + categoria + impacto + por que importa) sobre
-   * una fila. Tarda hasta un par de minutos porque son tres llamadas al modelo.
+   * Refleja en la fila lo que dice el servidor de una señal recién agregada (polling). Si la IA la descartó y no estamos en la vista de
+   * descartados, la fila avisa y se va: sigue recuperable en «Ver descartados».
    */
-  async function processRow(id: string) {
-    setProcessing((prev) => ({ ...prev, [id]: true }));
-    try {
-      const res = await fetch(`/api/signals/${id}/process`, { method: "POST" });
-      const data = (await res.json()) as {
-        item?: BoardItem;
-        tldr?: string | null;
-        impact?: string | null;
-        whyMatters?: string | null;
-        pestel?: string[];
-        errors?: string[];
-        deleted?: boolean;
+  function applySignal(
+    id: string,
+    next: {
+      item: BoardItem;
+      tldr: string | null;
+      impact: string | null;
+      whyMatters: string | null;
+      pestel?: string[];
+      publishStatus?: string;
+      enrichDiscarded?: boolean;
+      curationSource?: string | null;
+      curationConfidence?: number | null;
+    },
+  ) {
+    const pestel = next.pestel ?? saved[id]?.pestel ?? [];
+    setSaved((prev) => {
+      if (!prev[id]) return prev;
+      const source = next.curationSource === "jev" || next.curationSource === "manual" ? next.curationSource : null;
+      return {
+        ...prev,
+        [id]: {
+          ...prev[id],
+          item: next.item,
+          category: next.item.category,
+          categorySource: next.item.categorySource,
+          tldr: next.tldr,
+          impact: next.impact,
+          whyMatters: next.whyMatters,
+          pestel,
+          publishStatus: next.publishStatus === "published" ? "published" : "pending",
+          curationSource: next.curationSource === undefined ? prev[id].curationSource : source,
+          curationConfidence: next.curationConfidence ?? prev[id].curationConfidence,
+        },
       };
+    });
+    // El draft de categoria y PESTEL tambien, o los controles seguirian mostrando
+    // el valor viejo y el boton Guardar aparecería sucio sin que nadie tocara nada.
+    setDrafts((prev) =>
+      prev[id] ? { ...prev, [id]: { ...prev[id], category: next.item.category ?? "", pestel: [...pestel] } } : prev,
+    );
 
-      // El enlace no se pudo leer por ningún camino y la señal se borró (decisión de
-      // producto: en silencio). Se quita la fila sin mensaje.
-      if (data.deleted) {
+    if (next.enrichDiscarded && !discardedView) {
+      setFlash((prev) => ({ ...prev, [id]: "La IA la descartó: está en «Ver descartados»" }));
+      setTimeout(() => {
         setOrder((prev) => prev.filter((rowId) => rowId !== id));
-        return;
-      }
-
-      if (res.ok && data.item) {
-        const item = data.item;
-        const pestel = data.pestel ?? saved[id]?.pestel ?? [];
-        setSaved((prev) => ({
-          ...prev,
-          [id]: {
-            ...prev[id],
-            item,
-            category: item.category,
-            categorySource: item.categorySource,
-            tldr: data.tldr ?? null,
-            impact: data.impact ?? null,
-            whyMatters: data.whyMatters ?? null,
-            pestel,
-          },
-        }));
-        // El draft de categoria y PESTEL tambien, o los controles seguirian mostrando
-        // el valor viejo y el boton Guardar aparecería sucio sin que nadie tocara nada.
-        setDrafts((prev) => ({
-          ...prev,
-          [id]: { ...prev[id], category: item.category ?? "", pestel: [...pestel] },
-        }));
-      }
-
-      if (data.errors?.length) {
-        setFlash((prev) => ({ ...prev, [id]: data.errors![0] }));
-        setTimeout(() => setFlash((prev) => ({ ...prev, [id]: "" })), 6000);
-      }
-    } catch {
-      setFlash((prev) => ({ ...prev, [id]: "No se pudo procesar" }));
-      setTimeout(() => setFlash((prev) => ({ ...prev, [id]: "" })), 6000);
-    } finally {
-      setProcessing((prev) => ({ ...prev, [id]: false }));
+        setFlash((prev) => ({ ...prev, [id]: "" }));
+      }, 5000);
     }
   }
 
-  /** "Uno" del panel de alta: la fila aparece vacía y se llena al terminar el procesamiento. */
+  // --- Polling de filas recién agregadas ------------------------------------------
+  // El alta (POST /api/signals) ya agenda el procesamiento con after(); la fila
+  // aparece vacía y se consulta cada 5 s hasta que la IA decide (o pasan 6 min: sin
+  // TYPESAFE_API_KEY la decisión no llega y la fila queda pendiente).
+  const watching = useRef<Map<string, number>>(new Map());
+  const inFlight = useRef<Set<string>>(new Set());
+  const [watchCount, setWatchCount] = useState(0);
+
+  function watch(id: string) {
+    watching.current.set(id, Date.now());
+    setWatchCount(watching.current.size);
+    setProcessing((prev) => ({ ...prev, [id]: true }));
+  }
+
+  function unwatch(id: string) {
+    watching.current.delete(id);
+    setWatchCount(watching.current.size);
+    setProcessing((prev) => ({ ...prev, [id]: false }));
+  }
+
+  async function pollRow(id: string, since: number) {
+    if (inFlight.current.has(id)) return;
+    inFlight.current.add(id);
+    try {
+      const res = await fetch(`/api/signals/${id}`);
+      if (res.status === 404) {
+        // Irrecuperable: la cola la borró en silencio (decisión de producto).
+        unwatch(id);
+        setOrder((prev) => prev.filter((rowId) => rowId !== id));
+        return;
+      }
+      if (!res.ok) return;
+      const { item: json } = (await res.json()) as { item: SignalJson };
+      applySignal(id, {
+        item: boardItemFromJson(json),
+        tldr: json.tldr,
+        impact: json.impact,
+        whyMatters: json.whyMatters,
+        pestel: json.pestel,
+        publishStatus: json.publishStatus,
+        enrichDiscarded: json.enrichDiscarded,
+        curationSource: json.curationSource,
+        curationConfidence: json.curationDetail?.confidence ?? null,
+      });
+      if (json.curationSource !== null || json.enrichDiscarded || Date.now() - since > POLL_MAX_MS) unwatch(id);
+    } catch {
+      // Red caída: el siguiente tick reintenta.
+    } finally {
+      inFlight.current.delete(id);
+    }
+  }
+
+  // El intervalo llama siempre a la versión más reciente de pollRow (cierra sobre
+  // `saved`), sin reiniciarse en cada render.
+  const pollRef = useRef(pollRow);
+  useEffect(() => {
+    pollRef.current = pollRow;
+  });
+  useEffect(() => {
+    if (watchCount === 0) return;
+    const timer = setInterval(() => {
+      for (const [id, since] of watching.current) void pollRef.current(id, since);
+    }, POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [watchCount]);
+
+  /**
+   * "Uno" del panel de alta: la fila aparece vacía de inmediato y se llena sola. El
+   * procesamiento ya lo agendó POST /api/signals (after()); aquí solo se consulta.
+   */
   function onSingleAdded(item: BoardItem) {
-    // La fila aparece de inmediato, vacia, y se va llenando cuando termine el
-    // procesamiento: esperar 2 minutos con el formulario colgado seria peor.
     const row = blankRow(item);
     setSaved((prev) => ({ ...prev, [row.id]: row }));
     setDrafts((prev) => ({ ...prev, [row.id]: toDraft(row) }));
     setOrder((prev) => [row.id, ...prev]);
-    void processRow(row.id);
+    watch(row.id);
   }
 
   const options = [...new Set([...CATEGORY_NAMES, ...categories])];
@@ -505,7 +633,7 @@ export function EnrichTable({
                   </p>
                   {processing[id] && (
                     <p className="mt-1 text-xs text-ink-subtle">
-                      Leyendo el enlace, clasificando y analizando… (tarda un par de minutos)
+                      Leyendo el enlace, analizando y decidiendo si se publica… (tarda un par de minutos)
                     </p>
                   )}
                 </div>
@@ -583,7 +711,7 @@ export function EnrichTable({
 
               <div className="flex flex-wrap items-center gap-2 border-t border-hairline px-3 py-2.5">
                 <span className="label-mono text-[10px] text-ink-tertiary">
-                  {PUBLISH_LABEL[current.publishStatus]}
+                  {statusLabel(current, discardedView)}
                 </span>
                 {flash[id] && <span className="text-[10px] text-ink-tertiary">{flash[id]}</span>}
                 <div className="ml-auto flex items-center gap-1">
@@ -716,7 +844,7 @@ export function EnrichTable({
                     </p>
                     {processing[id] && (
                       <p className="mt-1 text-xs text-ink-subtle">
-                        Leyendo el enlace, clasificando y analizando… (tarda un par de minutos)
+                        Leyendo el enlace, analizando y decidiendo si se publica… (tarda un par de minutos)
                       </p>
                     )}
                   </td>
@@ -792,7 +920,7 @@ export function EnrichTable({
                       title={
                         discardedView
                           ? "Devolver este item a la tabla de enriquecimiento"
-                          : "Sacarlo de esta tabla. Sigue en el catálogo."
+                          : "Descartarla: deja de estar publicada y pasa a «Ver descartados», de donde se puede volver a publicar."
                       }
                       className="mt-1 w-full rounded-md px-2 py-1 text-[11px] text-ink-tertiary transition-colors duration-150 hover:bg-surface-1 hover:text-ink disabled:opacity-40"
                     >
@@ -800,7 +928,7 @@ export function EnrichTable({
                     </button>
 
                     <p className="label-mono mt-2 text-center text-[10px] text-ink-tertiary">
-                      {PUBLISH_LABEL[current.publishStatus]}
+                      {statusLabel(current, discardedView)}
                     </p>
                     <div className="mt-1 flex gap-1">
                       {current.publishStatus !== "published" && (

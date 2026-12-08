@@ -24,6 +24,7 @@ import { resolveMembership } from "../src/lib/organizations";
 import { parseLinks } from "../src/lib/csv-links";
 import { importSignals } from "../src/lib/signal-intake";
 import { signalInput } from "../src/lib/signal-input";
+import { claimSignal, releaseSignal } from "../src/lib/process-queue";
 import { QaFixtures } from "./qa-helpers/orgs";
 
 let failures = 0;
@@ -48,6 +49,7 @@ async function main() {
       const src = readFileSync(join(process.cwd(), route), "utf8");
       const post = src.slice(src.indexOf("export async function POST"));
       check(`${route}: POST llama requireOrgAdminApi`, post.includes("requireOrgAdminApi()"));
+      check(`${route}: POST agenda scheduleProcessing y fija maxDuration 300`, post.includes("scheduleProcessing(") && /export const maxDuration = 300/.test(src));
     }
     const adminM = await resolveMembership(a.adminUserId);
     const memberM = await resolveMembership(memberId);
@@ -121,6 +123,21 @@ async function main() {
     // --- Reimportar el mismo lote ---------------------------------------------
     const again = await importSignals({ orgId: a.orgId, userId: a.adminUserId, source: "csv", parsed: parseLinks("csv", csv) });
     check("reimportar: 0 nuevas, 4 ya estaban", again.created === 0 && again.duplicates === 4, JSON.stringify(again));
+
+    // --- Cola: claim atómico -----------------------------------------------------
+    const claimTarget = (await withOwner(a.orgId, (tx) => tx.signal.findFirstOrThrow({ where: { ownerId: a.orgId, url: single } }))).id;
+    const claims = await Promise.all(Array.from({ length: 6 }, () => claimSignal(a.orgId, claimTarget)));
+    check("claim: de 6 reclamos simultáneos gana exactamente 1", claims.filter(Boolean).length === 1, JSON.stringify(claims));
+    check("claim: con el lease vigente un segundo reclamo falla", !(await claimSignal(a.orgId, claimTarget)));
+    await releaseSignal(a.orgId, claimTarget);
+    check("claim: tras soltarlo se puede reclamar de nuevo", await claimSignal(a.orgId, claimTarget));
+    check("claim: lease vencido (mayor que leaseMs) se puede retomar", await claimSignal(a.orgId, claimTarget, -1));
+    await withOwner(a.orgId, (tx) => tx.signal.updateMany({ where: { id: claimTarget }, data: { fetchStatus: "success" } }));
+    await releaseSignal(a.orgId, claimTarget);
+    check("claim: una señal que ya no está pending no se reclama", !(await claimSignal(a.orgId, claimTarget, -1)));
+    check("claim: otra organización no puede reclamarla", !(await claimSignal(b.orgId, claimTarget, -1)));
+    await withOwner(a.orgId, (tx) => tx.signal.updateMany({ where: { id: claimTarget }, data: { fetchStatus: "pending", fetchedAt: null } }));
+    check("importSignals devuelve los ids de las nuevas", listSummary.createdIds.length === 2 && csvSummary.createdIds.length === 3 && again.createdIds.length === 0);
 
     // --- Aislamiento -----------------------------------------------------------
     const inB = await importSignals({ orgId: b.orgId, userId: b.adminUserId, source: "list", parsed: parseLinks("list", `${single}\nqa-intake.test/l1`) });

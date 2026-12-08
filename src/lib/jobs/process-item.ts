@@ -6,6 +6,8 @@ import { generateImpact, generateTldr, generateWhyMatters, type AnalysisInput } 
 import { getAnalysisSystemPrompts } from "@/lib/analysis-prompts";
 import { toBoardItem } from "@/lib/board-item";
 import type { SignalTextInput } from "@/lib/signal-text";
+import { curateSignal, type CurationOutcome } from "@/lib/curation";
+import type { JevClient } from "@/lib/jev";
 
 /**
  * Corre la cadena completa sobre UNA señal de UN tenant: fetch de contenido →
@@ -31,12 +33,18 @@ import type { SignalTextInput } from "@/lib/signal-text";
  * BORRA en silencio y no se gasta ninguna llamada al modelo: se devuelve
  * `{ ok: false, deleted: true }` para que la UI quite la fila sin mensaje.
  *
- * `deps.retriever` existe para probar sin red (scripts/qa-content-pipeline.ts).
+ * Curaduría: al final, si la señal quedó analizada (categoría + impacto + "por qué
+ * importa") y nadie decidió todavía, Jev la publica o la descarta (src/lib/curation.ts).
+ * Sin TYPESAFE_API_KEY o si Jev falla, queda pendiente y el resultado viaja en
+ * `curation`; lo levanta el siguiente `analyze`/`curate`.
+ *
+ * `deps.retriever` y `deps.jev` existen para probar sin red
+ * (scripts/qa-content-pipeline.ts, scripts/qa-curation.ts).
  */
 export async function processSingleItem(
   ownerId: string,
   id: string,
-  deps: { retriever?: ContentRetriever } = {},
+  deps: { retriever?: ContentRetriever; jev?: JevClient } = {},
 ) {
   const item = await withOwner(ownerId, (tx) =>
     tx.signal.findFirst({
@@ -204,6 +212,15 @@ export async function processSingleItem(
     errors.push(`No se pudo generar el análisis: ${message(error)}`);
   }
 
+  // 4. Curaduría. Nunca lanza hacia afuera: un fallo deja la señal pendiente.
+  let curation: CurationOutcome;
+  try {
+    curation = await curateSignal(ownerId, id, { jev: deps.jev });
+  } catch (error) {
+    curation = { status: "error", error: message(error), permanent: false };
+  }
+  if (curation.status === "error") errors.push(`No se pudo curar: ${curation.error}`);
+
   const updated = await withOwner(ownerId, (tx) =>
     tx.signal.findFirstOrThrow({ where: { id, ownerId } }),
   );
@@ -219,6 +236,10 @@ export async function processSingleItem(
     impact: updated.impact,
     whyMatters: updated.whyMatters,
     pestel: updated.pestel,
+    publishStatus: updated.publishStatus,
+    enrichDiscarded: updated.enrichDiscarded,
+    curationSource: updated.curationSource,
+    curation: curation.status,
     ...(errors.length > 0 ? { errors } : {}),
   };
 }

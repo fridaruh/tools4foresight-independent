@@ -1,3 +1,4 @@
+import { claudeChat, impactProvider } from "@/lib/claude";
 import { ollamaChat, withOneRetry } from "@/lib/ollama";
 import type { TelemetryBase } from "@/lib/telemetry";
 import { TARGET_WORDS } from "@/lib/analysis-prompts";
@@ -59,16 +60,21 @@ export async function generateImpact(
   systemPrompt: string,
   telemetry?: TelemetryBase,
 ): Promise<string> {
-  const content = await withOneRetry(() =>
-    ollamaChat({
-      system: systemPrompt,
-      user: `${renderSource(item, BODY_LIMITS.impact)}
+  const user = `${renderSource(item, BODY_LIMITS.impact)}
 
-¿Esto qué impacto tiene al desarrollo de la Inteligencia Artificial, la manera en la que se mueve la política de los países, el poder geopolítico o la manera en la que interactuamos los seres humanos con otros o nos autopercibimos? Responde en ${TARGET_WORDS} palabras.`,
-      temperature: 0.2,
-      timeoutMs: ANALYSIS_TIMEOUT_MS,
-      telemetry: telemetry && { ...telemetry, operation: "impact" },
-    }),
+¿Esto qué impacto tiene al desarrollo de la Inteligencia Artificial, la manera en la que se mueve la política de los países, el poder geopolítico o la manera en la que interactuamos los seres humanos con otros o nos autopercibimos? Responde en ${TARGET_WORDS} palabras.`;
+  const ctx = telemetry && { ...telemetry, operation: "impact" as const };
+  // IMPACT_PROVIDER=claude (con ANTHROPIC_API_KEY) usa Claude; si no, Ollama.
+  const content = await withOneRetry(() =>
+    impactProvider() === "claude"
+      ? claudeChat({ system: systemPrompt, user, timeoutMs: ANALYSIS_TIMEOUT_MS, telemetry: ctx })
+      : ollamaChat({
+          system: systemPrompt,
+          user,
+          temperature: 0.2,
+          timeoutMs: ANALYSIS_TIMEOUT_MS,
+          telemetry: ctx,
+        }),
   );
   return content.trim();
 }

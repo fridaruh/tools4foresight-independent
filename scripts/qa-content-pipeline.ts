@@ -36,6 +36,11 @@ import type { JobContext } from "../src/lib/jobs/types";
 import type { Attempt, ContentResult } from "../src/lib/content";
 import type { ContentRetriever } from "../src/lib/signal-content";
 import { QaFixtures } from "./qa-helpers/orgs";
+import { createJevClient } from "../src/lib/jev";
+
+// Sin Jev: este QA es del contenido; la curaduría tiene el suyo (qa:curation). Un
+// cliente sin key deja las señales pendientes y no sale a la red aunque el .env la tenga.
+const noJev = createJevClient({ env: {} });
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = "") {
@@ -278,20 +283,20 @@ async function main() {
     check("aislamiento: B no ve (ni tiene) eventos de fetch", bEvents === 0, `B ve ${bEvents}`);
     const bSeesA = await withOwner(b, (tx) => tx.signal.count({ where: { id: good.id } }));
     check("aislamiento: B no ve la señal de A", bSeesA === 0);
-    const crossProcess = await processSingleItem(b, good.id, { retriever });
+    const crossProcess = await processSingleItem(b, good.id, { retriever, jev: noJev });
     check("aislamiento: processSingleItem(B, id de A) → No encontrado", crossProcess.ok === false && !crossProcess.deleted);
 
     // 7. processSingleItem.
     const dead2 = await makeSignal(a, "dead");
     const promptsBefore = ollama.prompts.length;
-    const r1 = await processSingleItem(a, dead2.id, { retriever });
+    const r1 = await processSingleItem(a, dead2.id, { retriever, jev: noJev });
     check("processSingleItem irrecuperable → { ok:false, deleted:true }", r1.ok === false && r1.deleted === true, JSON.stringify(r1));
     check("processSingleItem irrecuperable: ninguna llamada al modelo", ollama.prompts.length === promptsBefore);
     const dead2Seen = await withOwner(a, (tx) => tx.signal.count({ where: { id: dead2.id } }));
     check("processSingleItem irrecuperable: borrada", dead2Seen === 0);
 
     const good2 = await makeSignal(a, "ok");
-    const r2 = await processSingleItem(a, good2.id, { retriever });
+    const r2 = await processSingleItem(a, good2.id, { retriever, jev: noJev });
     check("processSingleItem con contenido → ok", r2.ok === true, JSON.stringify(r2).slice(0, 300));
     const tldrPrompt = ollama.prompts.find((p) => p.includes("Escribe el TL;DR") && p.includes(good2.url));
     check("el prompt del TL;DR incluye el bodyText (hasta el final, 8k)", !!tldrPrompt?.includes("MARCA-QA-CUERPO"));

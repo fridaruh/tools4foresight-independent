@@ -12,6 +12,11 @@
  *     categoría y luego PESTEL con lo que sobre del presupuesto. Van juntas
  *     porque comparten cron, comparten botón y PESTEL trabaja sobre una ventana
  *     mucho más chica (casi nunca compite de verdad por el tiempo).
+ *   - `analyze` termina con la curaduría (Jev publica o descarta) sobre lo que
+ *     sobre del presupuesto: los crons de análisis corren cada 30 min y así una
+ *     señal que entra por los jobs termina igual que una que pasa por la cola
+ *     inmediata (process-item.ts). `curate` también existe como etapa propia,
+ *     red de seguridad diaria.
  */
 import type { JobContext, JobFn, JobName, JobResult } from "@/lib/jobs/types";
 import { remainingMs } from "@/lib/jobs/types";
@@ -20,6 +25,8 @@ import { runFetch } from "@/lib/jobs/fetch-content";
 import { runCategorize } from "@/lib/jobs/categorize";
 import { runPestel } from "@/lib/jobs/pestel";
 import { runAnalyze } from "@/lib/jobs/analyze";
+import { runCurate } from "@/lib/jobs/curate";
+import { JEV_MAX_DURATION_MS } from "@/lib/jev";
 import { runEmbed } from "@/lib/jobs/embed";
 import { runGraph } from "@/lib/jobs/graph";
 import { runTags } from "@/lib/jobs/tags";
@@ -61,6 +68,31 @@ const categorizeWithPestel: JobFn = async (ctx: JobContext): Promise<JobResult> 
 };
 
 /**
+ * Análisis + curaduría en la misma corrida del mismo tenant.
+ *
+ * La curaduría recibe lo que sobre menos un margen; si no alcanza para una llamada
+ * completa a Jev se salta (la levanta la siguiente corrida o el cron de `curate`).
+ * Un fallo de la curaduría no tumba el análisis: va a `details.curate`.
+ */
+const analyzeWithCurate: JobFn = async (ctx: JobContext): Promise<JobResult> => {
+  const analysis = await runAnalyze(ctx);
+
+  const leftMs = remainingMs(ctx) - PESTEL_SAFETY_MARGIN_MS;
+  let curate: JobResult | { skipped: string };
+  if (leftMs <= JEV_MAX_DURATION_MS) {
+    curate = { skipped: "No quedó tiempo en esta corrida para la curaduría." };
+  } else {
+    try {
+      curate = await runCurate({ ...ctx, budgetMs: leftMs, startedAt: Date.now() });
+    } catch (error) {
+      curate = { skipped: (error as Error).message };
+    }
+  }
+
+  return { ...analysis, details: { ...(analysis.details ?? {}), curate } };
+};
+
+/**
  * `graph` + el apagado de la marca de "sucio" (PLAN §3.10).
  *
  * Publicar o despublicar un item pone `user_quotas.graph_dirty_at = now()`; el
@@ -97,7 +129,8 @@ const graphWithDebounce: JobFn = async (ctx: JobContext): Promise<JobResult> => 
 export const JOBS: Record<JobName, JobFn> = {
   fetch: runFetch,
   categorize: categorizeWithPestel,
-  analyze: runAnalyze,
+  analyze: analyzeWithCurate,
+  curate: runCurate,
   embed: runEmbed,
   graph: graphWithDebounce,
   tags: runTags,

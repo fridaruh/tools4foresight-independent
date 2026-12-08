@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { processSingleItem } from "@/lib/jobs/process-item";
 import { requireOrgAdminApi } from "@/lib/require-user";
+import { acquireForManual, releaseSignal } from "@/lib/process-queue";
 
 // Varias llamadas al modelo en cadena (categoria, PESTEL, TL;DR, impacto, por
 // que importa) con 90 s de timeout cada una. El default de 10 s no alcanza ni
@@ -24,7 +25,17 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
   if (user instanceof NextResponse) return user;
 
   const { id } = await params;
-  const result = await processSingleItem(user.orgId, id);
+  // Si la cola de procesamiento inmediato (after() del alta) ya la tiene, no se
+  // duplican las llamadas al modelo: se responde "en curso" y la fila se llena sola.
+  const hold = await acquireForManual(user.orgId, id);
+  if (hold === "busy") return NextResponse.json({ ok: true, inProgress: true });
+
+  let result;
+  try {
+    result = await processSingleItem(user.orgId, id);
+  } finally {
+    if (hold === "claimed") await releaseSignal(user.orgId, id);
+  }
 
   // Señal irrecuperable: la cadena de contenido falló entera y se borró en silencio
   // (decisión de producto). 200 con `deleted: true`: la UI quita la fila sin mensaje.

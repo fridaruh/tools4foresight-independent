@@ -25,9 +25,11 @@
     "qa:telemetry-report": "tsx scripts/qa-telemetry-report.ts",
     "qa:public": "tsx scripts/qa-public-api.ts",
     "qa:telemetry": "tsx scripts/qa-telemetry.ts",
-    "qa:content": "tsx scripts/qa-content-pipeline.ts"
+    "qa:content": "tsx scripts/qa-content-pipeline.ts",
+    "qa:curation": "tsx scripts/qa-curation.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
     "@mozilla/readability": "^0.6.0",
     "@prisma/adapter-pg": "^7.9.0",
     "@prisma/client": "^7.9.0",

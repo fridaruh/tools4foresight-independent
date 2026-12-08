@@ -12,9 +12,18 @@
 // hasta 45 s), y escribir cada resultado en otro `withOwner` corto.
 import { withOwner } from "@/lib/tenant-db";
 import { budgetExceeded, remainingMs, type JobFn, type JobResult } from "@/lib/jobs/types";
+import { pendingClaimableWhere } from "@/lib/process-queue";
 import { defaultRetriever, fetchSignalContent, type ContentRetriever, type SignalFetchOutcome } from "@/lib/signal-content";
 
-const MAX_ITEMS_PER_RUN = 15;
+/**
+ * Señales por corrida. Con el cron cada 30 min (48 corridas/día), 60 por corrida son
+ * ~2.900/día: un CSV de 1.000 filas se vacía en ~9 h (con 15 tardaba más de un día).
+ * Las 60 arrancan a la vez salvo el tope por host (3), y la cadena de una URL dura
+ * como mucho ~45 s: con el presupuesto de fetch en runner.ts (150 s) caben ~3 tandas
+ * del mismo host, y quedan 150 s de margen sobre los 300 de la función. Lo que no
+ * alcanza a arrancar queda `pending` (not_started) para la corrida siguiente.
+ */
+const MAX_ITEMS_PER_RUN = 60;
 
 /** Máximo de fetches en vuelo al mismo host a la vez: no golpear un mismo dominio. */
 const MAX_CONCURRENT_PER_HOST = 3;
@@ -91,7 +100,9 @@ export function makeRunFetch(retriever: ContentRetriever = defaultRetriever): Jo
   return async (ctx) => {
     const pending = await withOwner(ctx.ownerId, (tx) =>
       tx.signal.findMany({
-        where: { ownerId: ctx.ownerId, fetchStatus: "pending" },
+        // Pendientes SIN claim vigente de la cola inmediata (process-queue.ts): las que
+        // la cola tiene en vuelo no se procesan dos veces.
+        where: { ownerId: ctx.ownerId, ...pendingClaimableWhere() },
         orderBy: [{ addedAt: "desc" }, { id: "asc" }],
         select: { id: true, url: true },
         take: MAX_ITEMS_PER_RUN,

@@ -28,6 +28,7 @@ export const PRICES: Price[] = [
   { provider: "ollama", model: "gpt-oss:120b", effectiveFrom: "2026-12-07", inputPerMTok: 0.15, outputPerMTok: 0.6, cacheReadPerMTok: 0.014, source: "https://ollama.com/pricing" },
   { provider: "ollama", model: "gpt-oss:20b", effectiveFrom: "2026-12-07", inputPerMTok: 0.07, outputPerMTok: 0.3, source: "https://ollama.com/pricing" },
   { provider: "openai", model: "text-embedding-3-small", effectiveFrom: "2026-12-07", inputPerMTok: 0.02, outputPerMTok: 0, source: "https://developers.openai.com/api/docs/models/text-embedding-3-small" },
+  { provider: "anthropic", model: "claude-opus-5-5", effectiveFrom: "2026-12-07", inputPerMTok: 4, outputPerMTok: 20, cacheWritePerMTok: 5, cacheReadPerMTok: 0.2, source: ANTHROPIC },
   { provider: "anthropic", model: "claude-opus-5", effectiveFrom: "2026-12-07", inputPerMTok: 5, outputPerMTok: 25, cacheWritePerMTok: 6.25, cacheReadPerMTok: 0.5, source: ANTHROPIC },
   { provider: "anthropic", model: "claude-opus-4-8", effectiveFrom: "2026-12-07", inputPerMTok: 5, outputPerMTok: 25, cacheWritePerMTok: 6.25, cacheReadPerMTok: 0.5, source: ANTHROPIC },
   // Homepage; no hay página de precios oficial.

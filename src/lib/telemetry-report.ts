@@ -15,9 +15,12 @@
  *    mes (eventos sin signal_id no cuentan).
  *  - Señales publicadas en el mes = signals con `publish_status='published'`
  *    y `published_at` dentro del mes.
- *  - Señales descartadas = de las procesadas ese mes, las que HOY tienen
- *    `enrich_discarded = true` (el schema no tiene estado 'discarded' ni fecha de
- *    descarte). "No publicadas" = procesadas que hoy no están publicadas.
+ *  - Señales descartadas en el mes = signals que HOY están descartadas
+ *    (`enrich_discarded = true`) con `discarded_at` dentro del mes, las haya
+ *    descartado Jev o un org_admin. Una señal descartada y luego publicada a mano
+ *    ya no cuenta (publicar limpia `discarded_at`). Los descartes anteriores a la
+ *    migración `_curation` no tienen fecha y no cuentan en ningún mes.
+ *    "No publicadas" = procesadas que hoy no están publicadas.
  *  - Costo por señal publicada = costo total del mes / señales publicadas en el
  *    mes (null si no hubo publicadas). El numerador incluye lo gastado en señales
  *    que no se publicaron: es el costo real de producir una publicada.
@@ -253,7 +256,7 @@ export type OrgMonthReport = {
   byOperation: Array<{ operation: string } & Bucket>;
   signalsProcessed: number;
   signalsPublished: number;
-  /** Procesadas este mes que hoy tienen enrich_discarded = true. */
+  /** Descartadas (hoy) con `discarded_at` dentro del mes. */
   signalsDiscarded: number;
   /** Procesadas este mes que hoy no están publicadas (incluye las descartadas). */
   signalsNotPublished: number;
@@ -304,14 +307,16 @@ export async function getOrgMonth(orgId: string, month: string, now = new Date()
     const signalsPublished = await tx.signal.count({
       where: { ownerId: orgId, publishStatus: "published", publishedAt: { gte: start, lt: end } },
     });
+    const signalsDiscarded = await tx.signal.count({
+      where: { ownerId: orgId, enrichDiscarded: true, discardedAt: { gte: start, lt: end } },
+    });
     const processedItems = processedIds.length
       ? await tx.signal.findMany({
           where: { ownerId: orgId, id: { in: processedIds } },
-          select: { id: true, publishStatus: true, enrichDiscarded: true },
+          select: { id: true, publishStatus: true },
         })
       : [];
     // Un id con eventos pero sin fila = señal borrada: cuenta como no publicada.
-    const signalsDiscarded = processedItems.filter((i) => i.enrichDiscarded).length;
     const publishedNow = processedItems.filter((i) => i.publishStatus === "published").length;
 
     const all = raw.map((r) => costRow(normalize(r)));

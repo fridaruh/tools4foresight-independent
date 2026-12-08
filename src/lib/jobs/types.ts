@@ -14,6 +14,7 @@ export type JobName =
   | "fetch"
   | "categorize"
   | "analyze"
+  | "curate"
   | "embed"
   | "graph"
   | "tags";
@@ -22,6 +23,7 @@ export const JOB_NAMES: readonly JobName[] = [
   "fetch",
   "categorize",
   "analyze",
+  "curate",
   "embed",
   "graph",
   "tags",

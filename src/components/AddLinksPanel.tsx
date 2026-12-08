@@ -18,7 +18,7 @@ const PRIMARY_BUTTON =
 const FIELD =
   "min-w-0 rounded-md border border-hairline bg-canvas px-3 py-1.5 text-sm text-ink outline-none placeholder:text-ink-tertiary focus:border-hairline-strong";
 
-type Summary = { created: number; duplicates: number; invalid: InvalidRow[] };
+type Summary = { created: number; duplicates: number; invalid: InvalidRow[]; processing?: number };
 
 /**
  * Bloque "Agregar enlaces" de /enrich (solo `org_admin`; la página ya exige el rol y
@@ -27,7 +27,9 @@ type Summary = { created: number; duplicates: number; invalid: InvalidRow[] };
  * informativa: el servidor reparsea el texto y es el que decide.
  *
  * El resumen dice lo que se sabe al momento de agregar (nuevas / ya estaban /
- * inválidas); no promete nada sobre el contenido, que se recupera después.
+ * inválidas). Las nuevas se procesan en segundo plano al instante (contenido,
+ * análisis y decisión): la tabla se va llenando sola al refrescar, y lo que no
+ * alcance se completa en la siguiente pasada automática (≤ 30 min).
  */
 export function AddLinksPanel({
   onSingleAdded,
@@ -273,7 +275,8 @@ export function AddLinksPanel({
               <p>
                 {summary.created} nueva{summary.created === 1 ? "" : "s"}, {summary.duplicates} ya estaban,{" "}
                 {summary.invalid.length} inválida{summary.invalid.length === 1 ? "" : "s"}.
-                {summary.created > 0 && " Las nuevas aparecen en «Pendientes»."}
+                {summary.created > 0 &&
+                  " Se están procesando ahora; las verás llenarse en la tabla (si son muchas, el resto se completa en los próximos minutos)."}
               </p>
               {summary.invalid.length > 0 && (
                 <ul className="mt-1 flex flex-col gap-1">

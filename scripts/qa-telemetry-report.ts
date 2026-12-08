@@ -6,7 +6,7 @@
  * Inserta `usage_events` conocidos (con withOwner) en dos organizaciones, en enero
  * de 2027 (mes sin datos reales; las tarifas de pricing.ts rigen desde 2026-12-07),
  * y verifica totales, costo por proveedor/operación, señales procesadas/publicadas/
- * descartadas, costo por señal publicada, top 10, tendencia 30d, eventos sin
+ * descartadas (por discarded_at), costo por señal publicada, top 10, tendencia 30d, eventos sin
  * tarifa, umbral y que una organización no contamine a otra.
  */
 import "dotenv/config";
@@ -62,7 +62,7 @@ async function insert(orgId: string, evs: Ev[]) {
   );
 }
 
-async function item(orgId: string, over: { published?: Date; discarded?: boolean }) {
+async function item(orgId: string, over: { published?: Date; discarded?: boolean; discardedAt?: Date | null }) {
   const id = randomUUID();
   await withOwner(orgId, (tx) =>
     tx.signal.create({
@@ -77,6 +77,7 @@ async function item(orgId: string, over: { published?: Date; discarded?: boolean
         publishStatus: over.published ? "published" : "pending",
         publishedAt: over.published ?? null,
         enrichDiscarded: over.discarded ?? false,
+        discardedAt: over.discardedAt ?? null,
       },
     }),
   );
@@ -90,7 +91,15 @@ async function main() {
     const b = await fx.createOrg("b");
 
     const s1 = await item(a.orgId, { published: at("2027-01-08") });
-    const s2 = await item(a.orgId, { discarded: true });
+    const s2 = await item(a.orgId, { discarded: true, discardedAt: at("2027-01-07") });
+    // Descartadas que NO cuentan en enero: una de febrero, una sin fecha (descarte
+    // anterior a la migración `_curation`) y una con fecha en enero pero ya
+    // restaurada (enrich_discarded = false). Ninguna tiene eventos.
+    await item(a.orgId, { discarded: true, discardedAt: at("2027-02-03") });
+    await item(a.orgId, { discarded: true, discardedAt: null });
+    await item(a.orgId, { discarded: false, discardedAt: at("2027-01-09") });
+    // Descartada en enero SIN eventos de consumo: cuenta igual (ya no depende de "procesadas").
+    await item(a.orgId, { discarded: true, discardedAt: at("2027-01-31", 23) });
     const s3 = randomUUID(); // señal borrada: eventos sin fila
     const s4 = await item(b.orgId, { published: at("2027-01-16") });
 
@@ -132,7 +141,7 @@ async function main() {
     // --- Señales
     check("A: señales procesadas = 3 (distinct signal_id del mes)", ra.signalsProcessed === 3, String(ra.signalsProcessed));
     check("A: publicadas en el mes = 1", ra.signalsPublished === 1, String(ra.signalsPublished));
-    check("A: descartadas = 1", ra.signalsDiscarded === 1, String(ra.signalsDiscarded));
+    check("A: descartadas en enero = 2 (por discarded_at; no cuentan feb, sin fecha ni restauradas)", ra.signalsDiscarded === 2, String(ra.signalsDiscarded));
     check("A: procesadas sin publicar = 2 (s1 sí está publicada)", ra.signalsNotPublished === 2, String(ra.signalsNotPublished));
     check("A: costo por señal publicada = 1.49 / 1", near(ra.costPerPublishedUsd, 1.49), String(ra.costPerPublishedUsd));
 
@@ -156,6 +165,8 @@ async function main() {
     check("A no ve la señal de B", !ra.topSignals.some((s) => s.signalId === s4));
     const empty = await getOrgMonth(a.orgId, "2027-02", now);
     check("mes sin eventos: costo 0 y costo por publicada null", empty.costUsd === 0 && empty.costPerPublishedUsd === null && empty.topSignals.length === 0);
+    check("febrero: 1 descartada (por discarded_at, aunque no haya eventos)", empty.signalsDiscarded === 1, String(empty.signalsDiscarded));
+    check("B: 0 descartadas (no ve las de A)", rb.signalsDiscarded === 0, String(rb.signalsDiscarded));
 
     // --- Plataforma
     const pm = await getPlatformMonth(MONTH);

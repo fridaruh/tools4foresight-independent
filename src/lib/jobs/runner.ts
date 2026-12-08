@@ -28,14 +28,16 @@ import type { JobContext, JobName, JobResult } from "@/lib/jobs/types";
  * Todas las rutas `/api/jobs/<job>/run` declaran `maxDuration = 300` (es una
  * sola ruta dinámica, no se puede declarar un tope distinto por job), así que el
  * corte real lo pone este presupuesto:
- *   - fetch: 50 s — 15 URLs con timeout corto; si no alcanzó, el cron siguiente
- *     levanta el resto.
+ *   - fetch: 150 s — hasta 60 URLs en paralelo (tope de 3 por host) con cadenas
+ *     de ≤45 s: ~3 tandas del mismo host; si no alcanzó, el cron siguiente (cada
+ *     30 min) levanta el resto. Ver MAX_ITEMS_PER_RUN en fetch-content.ts.
  *   - resto: 240 s — deja 60 s de margen sobre los 300 de la función.
  */
 const DEFAULT_BUDGET_MS: Record<JobName, number> = {
-  fetch: 50_000,
+  fetch: 150_000,
   categorize: 240_000,
   analyze: 240_000,
+  curate: 240_000,
   embed: 240_000,
   graph: 240_000,
   tags: 240_000,

@@ -8,6 +8,7 @@ import { ANALYSIS_WINDOW } from "@/lib/jobs/analyze";
 import { requireOrgAdminPage } from "@/lib/require-user";
 import { isPublishStatus, type PublishStatus } from "@/lib/publish";
 import { withOwner } from "@/lib/tenant-db";
+import { curationSummary } from "@/lib/curation";
 
 export const dynamic = "force-dynamic";
 
@@ -82,6 +83,9 @@ export default async function EnrichPage({
     whyMatters: item.whyMatters,
     impact: item.impact,
     publishStatus: item.publishStatus as EnrichRow["publishStatus"],
+    curationSource: item.curationSource === "jev" || item.curationSource === "manual" ? item.curationSource : null,
+    discardedAt: item.discardedAt?.toISOString() ?? null,
+    curationConfidence: curationSummary(item.curationDetail).confidence,
     customFields: Object.fromEntries(
       item.customFields.map((field) => [field.fieldKey, field.fieldValue ?? ""]),
     ),
@@ -138,8 +142,9 @@ export default async function EnrichPage({
           <p className="text-sm text-ink-subtle">
             {discardedView ? (
               <>
-                Estos items siguen en el catálogo y conservan su categoría; solo no aparecen en la
-                tabla de enriquecimiento. «Restaurar» los devuelve.
+                Lo que la IA (Jev) o alguien del equipo decidió no publicar. Nada se borra: cada
+                fila dice quién la descartó. «Publicar» la manda al banco (y la IA ya no vuelve a
+                tocarla); «Restaurar» la deja pendiente.
               </>
             ) : (
               <>

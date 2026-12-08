@@ -5,7 +5,7 @@ import { JOB_NAMES, type JobName } from "@/lib/jobs/types";
 
 // Es UNA ruta dinámica para los seis jobs, así que `maxDuration` tiene que ser
 // el máximo de todos. Lo que de verdad corta cada job es su presupuesto
-// (`defaultBudgetMs`, en runner.ts): fetch 50 s, el resto 240 s.
+// (`defaultBudgetMs`, en runner.ts): fetch 150 s, el resto 240 s.
 export const maxDuration = 300;
 
 /**

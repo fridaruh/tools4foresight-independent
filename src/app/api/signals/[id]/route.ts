@@ -3,6 +3,7 @@ import { normalizePestel } from "@/config/pestel";
 import { requireUserApi, requireOrgAdminApi } from "@/lib/require-user";
 import { isPublishable, isPublishStatus } from "@/lib/publish";
 import { withOwner } from "@/lib/tenant-db";
+import { manualCurationPatch } from "@/lib/curation";
 
 type Body = {
   category?: string | null;
@@ -13,7 +14,10 @@ type Body = {
   whyMatters?: string | null;
   /** Nota libre del org_admin sobre la señal. `null` o "" la borra. */
   notes?: string | null;
-  /** Sacar (o devolver) el item de la tabla de enriquecimiento. No lo borra. */
+  /**
+   * Descartar (true) o restaurar (false). No borra. Descartar una publicada la
+   * DESPUBLICA. Ver `manualCurationPatch` (src/lib/curation.ts).
+   */
   enrichDiscarded?: boolean;
   /** pending | published — ver src/lib/publish.ts */
   publishStatus?: string;
@@ -33,6 +37,11 @@ type Body = {
  * recálculos encimados del mismo tenant. Ahora solo se marca `graphDirtyAt` y
  * quien recalcula es el cron de grafo —que solo despacha tenants marcados— o el
  * botón "recalcular ahora" (`POST /api/jobs/graph/now`).
+ *
+ * Curaduría: publicar, revertir, descartar o restaurar a mano marca
+ * `curationSource = 'manual'` y Jev ya no vuelve a evaluar la señal ("lo manual
+ * gana"). Publicar saca la señal de descartados; descartar una publicada la
+ * despublica. Las reglas viven en `manualCurationPatch`.
  */
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await requireOrgAdminApi();
@@ -78,49 +87,56 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     const notes = typeof body.notes === "string" ? body.notes.trim() : "";
     data.notes = notes ? notes : null;
   }
-  // Descartar es solo una bandera de la pantalla 2: no toca categoria, textos ni nada
-  // que se vea en el catalogo.
-  if (typeof body.enrichDiscarded === "boolean") data.enrichDiscarded = body.enrichDiscarded;
-
   const customEntries = Object.entries(body.customFields ?? {});
   const changesPublishStatus = "publishStatus" in body;
+  const changesDiscard = typeof body.enrichDiscarded === "boolean";
 
   if (changesPublishStatus && !isPublishStatus(body.publishStatus)) {
     return NextResponse.json({ error: "publishStatus inválido" }, { status: 400 });
   }
 
-  if (Object.keys(data).length === 0 && customEntries.length === 0 && !changesPublishStatus) {
+  if (Object.keys(data).length === 0 && customEntries.length === 0 && !changesPublishStatus && !changesDiscard) {
     return NextResponse.json({ error: "Nada que actualizar" }, { status: 400 });
   }
+
+  let graphDirty = false;
 
   const result = await withOwner(ownerId, async (tx) => {
     const current = await tx.signal.findFirst({
       where: { id, ownerId },
-      select: { category: true, impact: true, whyMatters: true },
+      select: { category: true, impact: true, whyMatters: true, publishStatus: true },
     });
     if (!current) return { status: 404 as const, error: "No encontrado" };
 
-    if (changesPublishStatus) {
-      if (body.publishStatus === "published") {
-        // La regla se evalua contra el estado que va a quedar: si esta misma
-        // llamada trae category/impact/whyMatters, cuentan; si no, se usa lo que
-        // ya hay en la DB.
-        const effective = {
-          category: "category" in body ? body.category ?? null : current.category,
-          impact: "impact" in body ? body.impact ?? null : current.impact,
-          whyMatters: "whyMatters" in body ? body.whyMatters ?? null : current.whyMatters,
-        };
-        if (!isPublishable(effective)) {
-          return {
-            status: 400 as const,
-            error: 'Falta categoría, impacto o "por qué importa" para poder publicar.',
-          };
-        }
-      }
+    const curation = manualCurationPatch(
+      {
+        publishStatus: changesPublishStatus ? (body.publishStatus as "pending" | "published") : undefined,
+        enrichDiscarded: changesDiscard ? body.enrichDiscarded : undefined,
+      },
+      current,
+    );
+    if (!curation.ok) return { status: 400 as const, error: curation.error };
 
-      data.publishStatus = body.publishStatus;
-      data.publishedAt = body.publishStatus === "published" ? new Date() : null;
+    if (body.publishStatus === "published") {
+      // La regla se evalua contra el estado que va a quedar: si esta misma
+      // llamada trae category/impact/whyMatters, cuentan; si no, se usa lo que
+      // ya hay en la DB.
+      const effective = {
+        category: "category" in body ? body.category ?? null : current.category,
+        impact: "impact" in body ? body.impact ?? null : current.impact,
+        whyMatters: "whyMatters" in body ? body.whyMatters ?? null : current.whyMatters,
+      };
+      if (!isPublishable(effective)) {
+        return {
+          status: 400 as const,
+          error: 'Falta categoría, impacto o "por qué importa" para poder publicar.',
+        };
+      }
     }
+    // Estado editorial + curaduría manual (publishStatus, enrichDiscarded,
+    // discardedAt, curationSource = 'manual').
+    Object.assign(data, curation.data);
+    graphDirty = curation.graphDirty;
 
     // El boton "Guardar" de la pantalla 2 manda toda la fila de una vez, asi que
     // los campos base y los custom se escriben en la misma transaccion: o queda
@@ -137,7 +153,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
 
     // Debounce del grafo: publicar o despublicar solo ensucia la marca.
-    if (changesPublishStatus) {
+    if (graphDirty) {
       await tx.userQuota.updateMany({
         where: { ownerId },
         data: { graphDirtyAt: new Date() },
@@ -155,7 +171,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (result.status !== 200) {
     return NextResponse.json({ error: result.error }, { status: result.status });
   }
-  return NextResponse.json({ item: result.item, graphDirty: changesPublishStatus });
+  return NextResponse.json({ item: result.item, graphDirty });
 }
 
 /**

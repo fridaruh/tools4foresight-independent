@@ -1,14 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { CsvFormatError, CsvTooLargeError, parseLinks } from "@/lib/csv-links";
 import { importSignals } from "@/lib/signal-intake";
+import { scheduleProcessing } from "@/lib/process-queue";
 import { requireOrgAdminApi } from "@/lib/require-user";
 
 /** ~1 000 filas con notas largas caben de sobra; más es un archivo equivocado. */
 const MAX_TEXT_CHARS = 1_500_000;
 
-// 1000 filas: el parseo es instantáneo, pero el chequeo de duplicados + INSERT
-// contra el banco entero puede tardar más que el default.
-export const maxDuration = 60;
+// El INSERT de hasta 1000 filas es corto, pero esta función sigue viva después de
+// responder: `scheduleProcessing` usa `after()` y este límite es el tope de todo el
+// procesamiento en segundo plano (la cola se da 270 s; ver process-queue.ts).
+export const maxDuration = 300;
 
 /**
  * Alta de enlaces en lote por `org_admin`: lista pegada (`source: "list"`) o CSV
@@ -16,7 +18,7 @@ export const maxDuration = 60;
  *
  * Contrato:
  *   POST { source: "list" | "csv", text: string }
- *   200  { created, duplicates, invalid: [{ line, raw, reason }] }
+ *   200  { created, duplicates, invalid: [{ line, raw, reason }], processing }
  *   400  { error }  (JSON inválido, source inválido, texto vacío o enorme, más de
  *                    1000 filas, CSV sin columna url)
  *   401/403/409 los de `requireOrgAdminApi`.
@@ -27,10 +29,12 @@ export const maxDuration = 60;
  * fechas futuras o la normalización que sostiene la deduplicación. El navegador
  * importa el mismo parser solo para la vista previa.
  *
- * No dispara fetch de contenido ni análisis: las filas quedan `fetchStatus:
- * "pending"` y las recoge el pipeline (job de fetch), como cualquier señal pendiente.
+ * Las filas nuevas se procesan EN EL MOMENTO, tras responder (`after()`): contenido ->
+ * análisis -> decisión, 3 a la vez y dentro de ~270 s. Lo que no alcance queda
+ * `fetchStatus: "pending"` y lo recoge el cron de respaldo cada 30 min.
  */
 export async function POST(request: NextRequest) {
+  const startedAt = Date.now();
   const user = await requireOrgAdminApi();
   if (user instanceof NextResponse) return user;
 
@@ -61,11 +65,13 @@ export async function POST(request: NextRequest) {
     throw error;
   }
 
-  const summary = await importSignals({
+  const { createdIds, ...summary } = await importSignals({
     orgId: user.orgId,
     userId: user.userId,
     source: body.source,
     parsed,
   });
-  return NextResponse.json(summary);
+  scheduleProcessing(user.orgId, createdIds, { startedAt });
+  // `processing`: cuántas quedan en proceso (la UI lo dice en el resumen).
+  return NextResponse.json({ ...summary, processing: createdIds.length });
 }

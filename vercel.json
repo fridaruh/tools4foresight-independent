@@ -1,11 +1,36 @@
 {
   "crons": [
-    { "path": "/api/jobs/fetch", "schedule": "30 6 * * *" },
-    { "path": "/api/jobs/categorize", "schedule": "0 7 * * *" },
-    { "path": "/api/jobs/analyze", "schedule": "30 7 * * *" },
-    { "path": "/api/jobs/tags", "schedule": "45 7 * * *" },
-    { "path": "/api/jobs/embed", "schedule": "0 8 * * *" },
-    { "path": "/api/jobs/graph", "schedule": "30 8 * * *" },
-    { "path": "/api/jobs/alerts", "schedule": "0 9 * * *" }
+    {
+      "path": "/api/jobs/fetch",
+      "schedule": "*/30 * * * *"
+    },
+    {
+      "path": "/api/jobs/categorize",
+      "schedule": "5,35 * * * *"
+    },
+    {
+      "path": "/api/jobs/analyze",
+      "schedule": "10,40 * * * *"
+    },
+    {
+      "path": "/api/jobs/tags",
+      "schedule": "15,45 * * * *"
+    },
+    {
+      "path": "/api/jobs/embed",
+      "schedule": "0 8 * * *"
+    },
+    {
+      "path": "/api/jobs/graph",
+      "schedule": "30 8 * * *"
+    },
+    {
+      "path": "/api/jobs/alerts",
+      "schedule": "0 9 * * *"
+    },
+    {
+      "path": "/api/jobs/curate",
+      "schedule": "50 7 * * *"
+    }
   ]
 }

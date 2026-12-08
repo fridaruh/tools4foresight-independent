@@ -450,6 +450,22 @@ model Signal {
   publishStatus String    @default("pending") @map("publish_status")
   publishedAt   DateTime? @map("published_at")
 
+  // --- Curaduría (src/lib/curation.ts) ---
+  // Al terminar el análisis, Jev (TypeSafe AI) decide publicar o descartar. Descartar
+  // = `enrichDiscarded = true` + `discardedAt`; es recuperable desde /enrich.
+  // `curationSource`: quién tomó la ÚLTIMA decisión. NULL = nadie todavía (Jev la
+  // evalúa). 'manual' gana para siempre: Jev nunca reevalúa esa señal. 'jev' tampoco
+  // se reevalúa (una señal se cura una sola vez). CHECK en la base: jev | manual.
+  curationSource String?   @map("curation_source")
+  /// Cuándo se descartó (Jev o a mano). NULL si no está descartada o si el descarte es
+  /// anterior a la migración `_curation` (no hay fecha que recuperar).
+  discardedAt    DateTime? @map("discarded_at") @db.Timestamptz(3)
+  /// Cuándo se tomó la última decisión de curaduría.
+  curatedAt      DateTime? @map("curated_at") @db.Timestamptz(3)
+  /// Lo que respondió Jev: { choice, confidence, score, scores, model, threshold }. Se
+  /// conserva aunque después alguien decida a mano.
+  curationDetail Json?     @map("curation_detail")
+
   // --- Grafo semántico ---
   // Embedding del texto de la señal (tldr + whyMatters + título). Desde Fase 3 lo
   // genera OpenAI text-embedding-3-small (1536 dims). `Unsupported` porque Prisma
@@ -489,6 +505,7 @@ model Signal {
   @@index([ownerId, fetchStatus])
   @@index([ownerId, enrichDiscarded])
   @@index([ownerId, publishStatus])
+  @@index([ownerId, discardedAt])
   @@index([clusterId])
   @@index([addedByUserId])
   @@map("signals")
