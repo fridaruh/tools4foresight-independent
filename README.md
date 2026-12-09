@@ -85,9 +85,6 @@ El usuario solo paga por los tokens que gasta en sus propios foresights.
 | `/perfil` | Perfil: nombre, email, contraseña | Sí |
 | `/admin` | Panel de plataforma (solo platform_admin) | Sí + admin |
 | `/login`, `/registro` | Auth | No |
-| `/invitacion/[token]` | Invitación a una organización. Si es por correo y no hay sesión, ahí mismo se crea la cuenta (nombre + contraseña) sin correo de verificación (`POST /api/invitations/claim`) | No |
-
-**Dar acceso sin depender del correo:** en `/admin`, crea una invitación **por correo** para la persona. Si Resend no la manda, el panel muestra el enlace: pásaselo a mano. Al abrirlo, la persona pone su nombre y contraseña y entra directo (el enlace es de un uso, 7 días, atado a ese email).
 
 ## Jobs y crons
 

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { LogoutButton } from "@/components/LogoutButton";
-import { AcceptInvitationButton, ClaimInvitationForm } from "@/components/InvitationAcceptForms";
+import { AcceptInvitationButton } from "@/components/InvitationAcceptForms";
 import { ResendVerification } from "@/components/EmailVerification";
 import { getInvitationPreview, statusError } from "@/lib/invitations";
 import { getSessionContext } from "@/lib/require-user";
@@ -40,25 +40,7 @@ export default async function InvitacionPage({ params }: { params: Promise<{ tok
       </p>
     );
 
-    if (!ctx && preview.kind === "email" && preview.email) {
-      // Invitación por correo: se crea la cuenta aquí mismo, sin correo de
-      // verificación (el enlace es de un uso y está atado a este email).
-      const loginHref = `/login?from=${encodeURIComponent(here)}&email=${encodeURIComponent(preview.email)}`;
-      body = (
-        <>
-          {intro}
-          <p className="text-sm text-ink-subtle">Elige tu nombre y una contraseña para entrar.</p>
-          <ClaimInvitationForm token={token} email={preview.email} orgName={preview.orgName} />
-          <p className="text-sm text-ink-subtle">
-            ¿Ya tienes cuenta con este correo?{" "}
-            <Link href={loginHref} className="underline underline-offset-2 hover:text-ink">
-              Entra aquí
-            </Link>
-            .
-          </p>
-        </>
-      );
-    } else if (!ctx) {
+    if (!ctx) {
       const emailQuery = preview.kind === "email" && preview.email ? `&email=${encodeURIComponent(preview.email)}` : "";
       const from = `from=${encodeURIComponent(here)}${emailQuery}`;
       body = (
