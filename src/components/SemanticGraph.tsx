@@ -120,9 +120,12 @@ export function SemanticGraph({ payload }: { payload: GraphPayload }) {
   const [highlightedClusterId, setHighlightedClusterId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [showFossils, setShowFossils] = useState(false);
-  const [themePanelOpen, setThemePanelOpen] = useState(true);
   const fossilCount = payload.nodes.filter((n) => vitalityOf(n) < FOSSIL_THRESHOLD).length;
+  // Un banco sin señales nuevas en ~3 meses queda TODO fósil: ocultarlos por defecto
+  // dejaría el lienzo vacío. En ese caso arrancan visibles (apagados) con un aviso.
+  const allFossil = payload.nodes.length > 0 && fossilCount === payload.nodes.length;
+  const [showFossils, setShowFossils] = useState(allFossil);
+  const [themePanelOpen, setThemePanelOpen] = useState(true);
 
   const nodeById = useMemo(() => new Map(payload.nodes.map((n) => [n.id, n])), [payload]);
 
@@ -270,6 +273,12 @@ export function SemanticGraph({ payload }: { payload: GraphPayload }) {
               </span>
             )}
           </p>
+          {allFossil && (
+            <p className="mt-1 text-xs text-ink-subtle">
+              Ninguna señal entró en los últimos ~3 meses, así que todas se ven como fósiles (apagadas).
+              Vuelven a encenderse cuando llegan señales nuevas cerca de ellas.
+            </p>
+          )}
         </div>
         <div className="flex flex-col items-end gap-2">
           <div className="flex items-center gap-2">
