@@ -103,6 +103,19 @@ credencial. Invitan: `org_admin` a su org y `platform_admin` a cualquiera
 correo, solo con sesión de ESE email. Aceptar bloquea la fila de la persona
 (`FOR UPDATE`) para sostener "una org por persona".
 
+**Alta por invitación sin correo** (`POST /api/invitations/claim`,
+`src/lib/invitation-claim.ts`): quien abre una invitación `kind=email` pendiente
+SIN sesión ve en `/invitacion/[token]` un formulario (nombre + contraseña; el
+email sale de la invitación, nunca del body). Crea la cuenta con
+`emailVerified = true`, acepta la invitación y abre sesión, sin depender de que
+salga el correo de verificación (Resend). Es seguro porque ese enlace es de un
+uso, caduca en 7 días, está atado a UNA dirección y solo se guarda su hash: tenerlo
+sustituye a abrir el correo. `kind=link` NO sirve aquí (`not_claimable`). Si ya hay
+cuenta verificada con ese email -> 409 `account_exists` (entra por /login); si hay
+una sin verificar, se descartan su credencial y sesiones (mismo criterio
+anti pre-secuestro que el magic link). La ruta está fuera del matcher del proxy y
+lleva rate limit por IP y por hash del token.
+
 `stripe_events` (idempotencia del webhook de Stripe, `src/lib/billing/service.ts`) es
 de plataforma y no lleva RLS por el mismo argumento circular: el webhook corre sin
 sesión ni `app.owner_id` y el id de evento no pertenece a ningún tenant. La

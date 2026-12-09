@@ -49,12 +49,14 @@ export const config = {
   // es justo para quien no puede entrar, y una invitación tiene que poder verse
   // antes de tener cuenta (la página manda a /login|/registro con `from`). Aceptar
   // (POST /api/invitations/accept) sí pasa por aquí y por requireIdentityApi.
+  // `api/invitations/claim` queda fuera: crea la cuenta de quien todavía no tiene
+  // sesión a partir de una invitación por correo (src/lib/invitation-claim.ts).
   matcher: [
     // `onboarding/` queda fuera: son las capturas de public/onboarding/*.png que
     // pintan los modales del tour. Se piden desde una <img>, que no manda la
     // cookie de sesión en todos los contextos, y sin esta exclusión el proxy las
     // redirigía a /login — el modal enseñaba el HTML del login como imagen rota.
     // No hay ruta de app bajo /onboarding, así que no abre nada más.
-    "/((?!api/jobs|api/internal|api/auth|api/public|api/billing/webhook|onboarding/|login|registro|recuperar|restablecer|verificar-correo|invitacion/|terminos|privacidad|_next/static|_next/image|favicon.ico|icon.png|apple-icon.png|logo-aitns.png).*)",
+    "/((?!api/jobs|api/internal|api/auth|api/public|api/billing/webhook|api/invitations/claim|onboarding/|login|registro|recuperar|restablecer|verificar-correo|invitacion/|terminos|privacidad|_next/static|_next/image|favicon.ico|icon.png|apple-icon.png|logo-aitns.png).*)",
   ],
 };

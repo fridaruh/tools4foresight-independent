@@ -87,7 +87,11 @@ export type InvitationErrorCode =
   | "invalid_role"
   | "invalid_max_uses"
   | "invalid_expiry"
-  | "rate_limited";
+  | "rate_limited"
+  | "not_claimable"
+  | "account_exists"
+  | "invalid_name"
+  | "invalid_password";
 
 const STATUS_BY_CODE: Record<InvitationErrorCode, number> = {
   invalid_token: 400,
@@ -108,6 +112,10 @@ const STATUS_BY_CODE: Record<InvitationErrorCode, number> = {
   invalid_max_uses: 400,
   invalid_expiry: 400,
   rate_limited: 429,
+  not_claimable: 400,
+  account_exists: 409,
+  invalid_name: 400,
+  invalid_password: 400,
 };
 
 export class InvitationError extends Error {
@@ -209,4 +217,48 @@ export function parseLinkTtlDays(raw: unknown): number {
     );
   }
   return n;
+}
+
+// --- Alta por invitación (sin correo de verificación) ----------------------------
+
+/** Igual que `minPasswordLength` de src/lib/auth.ts. */
+export const CLAIM_MIN_PASSWORD_LENGTH = 8;
+/** Tope de better-auth (`maxPasswordLength` por defecto). */
+export const CLAIM_MAX_PASSWORD_LENGTH = 128;
+export const CLAIM_MAX_NAME_LENGTH = 100;
+
+/** Valida `{ name, password }` del formulario de /invitacion/[token]. */
+export function parseClaimInput(raw: unknown): { name: string; password: string } {
+  const body = (raw && typeof raw === "object" ? raw : {}) as { name?: unknown; password?: unknown };
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name || name.length > CLAIM_MAX_NAME_LENGTH) {
+    throw new InvitationError("invalid_name", `Escribe tu nombre (máximo ${CLAIM_MAX_NAME_LENGTH} caracteres).`);
+  }
+  const password = typeof body.password === "string" ? body.password : "";
+  if (password.length < CLAIM_MIN_PASSWORD_LENGTH || password.length > CLAIM_MAX_PASSWORD_LENGTH) {
+    throw new InvitationError(
+      "invalid_password",
+      `La contraseña debe tener entre ${CLAIM_MIN_PASSWORD_LENGTH} y ${CLAIM_MAX_PASSWORD_LENGTH} caracteres.`,
+    );
+  }
+  return { name, password };
+}
+
+/**
+ * ¿Se puede crear la cuenta desde esta invitación sin correo de verificación?
+ * Solo `kind=email` pendiente con email: el enlace es de un solo uso y está atado a
+ * UNA dirección, así que tenerlo prueba que quien invitó se lo pasó a esa persona.
+ * Un `kind=link` no está acotado a ningún correo: ahí no se puede dar por verificado.
+ * Devuelve el email (en minúsculas) de la invitación.
+ */
+export function assertClaimable(inv: { kind: string; email: string | null; status: InvitationStatus }): string {
+  if (inv.status !== "pending") throw statusError(inv.status);
+  const email = (inv.email ?? "").trim().toLowerCase();
+  if (inv.kind !== "email" || !email) {
+    throw new InvitationError(
+      "not_claimable",
+      "Este enlace no permite crear la cuenta directamente: regístrate en /registro y vuelve aquí.",
+    );
+  }
+  return email;
 }
